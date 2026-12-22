@@ -14,6 +14,7 @@ Inspired by the reverse-engineered hardware protocol from [MiguelSanzBr/8bitdo-u
 - [Screenshots](#screenshots)
 - [Supported Controllers & Connection Modes](#supported-controllers--connection-modes)
 - [Getting Started](#getting-started)
+  - [Arch Linux (AUR)](#arch-linux-aur)
   - [Prerequisites](#prerequisites)
   - [Build & Run](#build--run)
   - [Device Permissions Note](#device-permissions-note)
@@ -105,6 +106,18 @@ The configurator automatically detects 8BitDo devices (`VID 0x2DC8`) via `/sys/c
 ---
 
 ## Getting Started
+
+### Arch Linux (AUR)
+
+Install the prebuilt binary package from the AUR ([`8bitdo-ultimate2-linux-rs-bin`](https://aur.archlinux.org/packages/8bitdo-ultimate2-linux-rs-bin)):
+
+```bash
+yay -S 8bitdo-ultimate2-linux-rs-bin
+# or with paru:
+paru -S 8bitdo-ultimate2-linux-rs-bin
+```
+
+The AUR package automatically installs the `ultimate2-gpui` binary, desktop entry, application icons, and `udev` rules for non-root controller access.
 
 ### Prerequisites
 
