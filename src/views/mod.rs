@@ -10,6 +10,8 @@ pub mod vibration;
 
 use crate::model::*;
 use gpui_kit::*;
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// ALL-CAPS micro-header (`10px`, `#64748B`, monospace).
 pub fn micro_header(label: impl Into<SharedString>) -> impl IntoElement {
@@ -179,6 +181,13 @@ pub fn slider_bar(
     let val_str: SharedString = value_text.into();
     let dec_id: SharedString = format!("{id}-dec").into();
     let inc_id: SharedString = format!("{id}-inc").into();
+    let track_id: SharedString = format!("{id}-track").into();
+    let bounds_cell: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
+    let bounds_for_canvas = Rc::clone(&bounds_cell);
+    let on_dec = Rc::new(on_dec);
+    let on_inc = Rc::new(on_inc);
+    let on_dec_track = Rc::clone(&on_dec);
+    let on_inc_track = Rc::clone(&on_inc);
 
     div()
         .flex()
@@ -229,19 +238,49 @@ pub fn slider_bar(
                 )
                 .child(
                     div()
+                        .id(track_id)
                         .flex_1()
-                        .h(px(6.0))
-                        .rounded(px(2.0))
-                        .bg(bg_control())
-                        .border_1()
-                        .border_color(border_subtle())
+                        .h(px(14.0))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
                         .relative()
-                        .overflow_hidden()
+                        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                            let b = bounds_cell.get();
+                            let w = f32::from(b.size.width).max(1.0);
+                            let rel_x = (f32::from(ev.position.x) - f32::from(b.origin.x)) / w;
+                            if rel_x < pct {
+                                on_dec_track(window, cx);
+                            } else {
+                                on_inc_track(window, cx);
+                            }
+                        })
                         .child(
                             div()
-                                .h_full()
-                                .bg(accent_blue())
-                                .w(relative(pct)),
+                                .w_full()
+                                .h(px(6.0))
+                                .rounded(px(2.0))
+                                .bg(bg_control())
+                                .border_1()
+                                .border_color(border_subtle())
+                                .relative()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .bg(accent_blue())
+                                        .w(relative(pct)),
+                                ),
+                        )
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    bounds_for_canvas.set(bounds);
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
                         ),
                 )
                 .child(
@@ -263,6 +302,89 @@ pub fn slider_bar(
                         .text_color(text_primary())
                         .child("+")
                         .on_click(move |_, window, cx| on_inc(window, cx)),
+                ),
+        )
+}
+
+/// Direct-scrubbing horizontal slider: clicking anywhere on the track sets the exact value.
+pub fn slider_bar_scrub(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    value: u32,
+    min: u32,
+    max: u32,
+    value_text: impl Into<SharedString>,
+    on_set: impl Fn(u32, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let range = max.saturating_sub(min).max(1) as f32;
+    let pct = ((value.saturating_sub(min)) as f32 / range).clamp(0.0, 1.0);
+    let label_str: SharedString = label.into();
+    let val_str: SharedString = value_text.into();
+    let track_id: SharedString = format!("{id}-scrub").into();
+    let bounds_cell: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
+    let bounds_for_canvas = Rc::clone(&bounds_cell);
+    let on_set = Rc::new(on_set);
+    let on_set_track = Rc::clone(&on_set);
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .w_full()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .child(div().text_xs().text_color(text_secondary()).child(label_str))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(mono_font())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(accent_blue())
+                        .child(val_str),
+                ),
+        )
+        .child(
+            div()
+                .id(track_id)
+                .w_full()
+                .h(px(14.0))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .relative()
+                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                    let b = bounds_cell.get();
+                    let w = f32::from(b.size.width).max(1.0);
+                    let ratio = ((f32::from(ev.position.x) - f32::from(b.origin.x)) / w)
+                        .clamp(0.0, 1.0);
+                    let next = min + (ratio * range).round() as u32;
+                    on_set_track(next.clamp(min, max), window, cx);
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(6.0))
+                        .rounded(px(2.0))
+                        .bg(bg_control())
+                        .border_1()
+                        .border_color(border_subtle())
+                        .relative()
+                        .overflow_hidden()
+                        .child(div().h_full().bg(accent_blue()).w(relative(pct))),
+                )
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            bounds_for_canvas.set(bounds);
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
                 ),
         )
 }

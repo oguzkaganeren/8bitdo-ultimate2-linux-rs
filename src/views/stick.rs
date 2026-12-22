@@ -1,4 +1,4 @@
-use crate::app::UltimateApp;
+use crate::app::{circularity_error_pct, UltimateApp};
 use crate::model::*;
 use crate::protocol::{
     FEAT_INVERT_LS_X, FEAT_INVERT_LS_Y, FEAT_INVERT_RS_X, FEAT_INVERT_RS_Y, FEAT_SWAP_LS_DPAD,
@@ -13,6 +13,8 @@ fn stick_radar(
     end: u8,
     raw_x: u8,
     raw_y: u8,
+    trail: Vec<(f32, f32)>,
+    circ_err: Option<f32>,
 ) -> impl IntoElement {
     let outer_size = 172.0f32;
     let end_px = outer_size * (end as f32 / 128.0).clamp(0.15, 1.0);
@@ -25,6 +27,9 @@ fn stick_radar(
     let cy = outer_size / 2.0;
     let dot_x = cx + norm_x * (cx - 8.0);
     let dot_y = cy + norm_y * (cy - 8.0);
+    let circ_text = circ_err
+        .map(|e| format!("ERR {e:.1}%"))
+        .unwrap_or_else(|| "ERR —".to_string());
 
     div()
         .flex()
@@ -45,14 +50,29 @@ fn stick_radar(
                 .child(micro_header(label))
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .flex()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .text_size(px(10.0))
                         .font_family(mono_font())
-                        .text_color(if drift_pct > 5.0 {
-                            accent_amber()
-                        } else {
-                            accent_blue()
-                        })
-                        .child(format!("DRIFT {:.1}%", drift_pct)),
+                        .child(
+                            div()
+                                .text_color(if circ_err.map(|e| e > 10.0).unwrap_or(false) {
+                                    accent_amber()
+                                } else {
+                                    text_secondary()
+                                })
+                                .child(circ_text),
+                        )
+                        .child(
+                            div()
+                                .text_color(if drift_pct > 5.0 {
+                                    accent_amber()
+                                } else {
+                                    accent_blue()
+                                })
+                                .child(format!("DRIFT {:.1}%", drift_pct)),
+                        ),
                 ),
         )
         .child(
@@ -134,6 +154,35 @@ fn stick_radar(
                         .w(px(1.0))
                         .bg(rgba(0x5ac8fa44)),
                 )
+                // Circularity trail canvas overlay
+                .child(
+                    canvas(
+                        move |_bounds, _, _| (),
+                        move |bounds, (), window, _| {
+                            if trail.len() < 2 {
+                                return;
+                            }
+                            let ox = f32::from(bounds.origin.x);
+                            let oy = f32::from(bounds.origin.y);
+                            let r = (outer_size / 2.0) - 8.0;
+                            let mut pb = PathBuilder::stroke(px(1.5));
+                            for (i, &(tx, ty)) in trail.iter().enumerate() {
+                                let px_x = ox + cx + tx.clamp(-1.0, 1.0) * r;
+                                let px_y = oy + cy + ty.clamp(-1.0, 1.0) * r;
+                                if i == 0 {
+                                    pb.move_to(point(px(px_x), px(px_y)));
+                                } else {
+                                    pb.line_to(point(px(px_x), px(px_y)));
+                                }
+                            }
+                            if let Ok(path) = pb.build() {
+                                window.paint_path(path, rgba(0xf2d675aa));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
                 // Live cursor position dot
                 .child(
                     div()
@@ -189,6 +238,10 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
     let swap_sticks = slot.has_feature(FEAT_SWAP_STICKS);
     let swap_dpad = slot.has_feature(FEAT_SWAP_LS_DPAD);
     let live = app.live_state.clone().unwrap_or_default();
+    let ls_trail: Vec<(f32, f32)> = app.ls_trail.iter().copied().collect();
+    let rs_trail: Vec<(f32, f32)> = app.rs_trail.iter().copied().collect();
+    let ls_circ = circularity_error_pct(&app.ls_outer_samples);
+    let rs_circ = circularity_error_pct(&app.rs_outer_samples);
 
     div()
         .flex()
@@ -197,6 +250,84 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         .w_full()
         .max_w(px(960.0))
         .mx_auto()
+        // Quick Presets & Circularity Reset Bar
+        .child(
+            div()
+                .px(px(12.0))
+                .py(px(8.0))
+                .rounded(px(4.0))
+                .bg(bg_card())
+                .border_1()
+                .border_color(border_subtle())
+                .flex()
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(micro_header("DEAD ZONE PRESETS:"))
+                        .children(
+                            [
+                                ("DEFAULT (0/128)", 0u8, 128u8),
+                                ("FPS TIGHT (4/118)", 4, 118),
+                                ("ANTI-DRIFT (10/128)", 10, 128),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (lbl, st, en))| {
+                                div()
+                                    .id(("stick-preset", i))
+                                    .h(px(22.0))
+                                    .px(px(8.0))
+                                    .rounded(px(2.0))
+                                    .bg(bg_control())
+                                    .border_1()
+                                    .border_color(border_keycap())
+                                    .cursor_pointer()
+                                    .hover(|s| s.border_color(accent_blue()))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(10.0))
+                                    .font_family(mono_font())
+                                    .text_color(text_secondary())
+                                    .child(lbl)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let s = this.current_slot_mut();
+                                        s.ls_start = st;
+                                        s.ls_end = en;
+                                        s.rs_start = st;
+                                        s.rs_end = en;
+                                        this.mark_dirty(cx);
+                                    }))
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("stick-reset-trail")
+                        .h(px(22.0))
+                        .px(px(9.0))
+                        .rounded(px(2.0))
+                        .bg(bg_control())
+                        .border_1()
+                        .border_color(border_keycap())
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(accent_blue()).text_color(text_primary()))
+                        .flex()
+                        .items_center()
+                        .text_size(px(10.0))
+                        .font_family(mono_font())
+                        .text_color(accent_blue())
+                        .child("RESET CIRCULARITY TRAIL")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reset_stick_trails(cx);
+                        })),
+                ),
+        )
         .child(
             div()
                 .flex()
@@ -221,6 +352,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                             ls_end,
                             live.lx,
                             live.ly,
+                            ls_trail,
+                            ls_circ,
                         ))
                         .child(slider_bar(
                             "ls-dead",
@@ -299,6 +432,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                             rs_end,
                             live.rx,
                             live.ry,
+                            rs_trail,
+                            rs_circ,
                         ))
                         .child(slider_bar(
                             "rs-dead",

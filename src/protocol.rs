@@ -498,6 +498,31 @@ impl MacroStep {
     }
 }
 
+/// Encode a slice of macro steps into raw flash bytes (10 bytes/step, max 409 steps per 4096B area).
+pub fn encode_macro_steps(steps: &[MacroStep]) -> Vec<u8> {
+    let max_steps = MACRO_AREA / 10;
+    let take = steps.len().min(max_steps);
+    let mut out = Vec::with_capacity(take * 10);
+    for step in &steps[..take] {
+        out.extend_from_slice(&step.to_bytes());
+    }
+    out
+}
+
+/// Decode raw flash bytes into up to `count` macro steps (10 bytes/step).
+pub fn decode_macro_steps(raw: &[u8], count: usize) -> Vec<MacroStep> {
+    let max_steps = (raw.len() / 10).min(count).min(MACRO_AREA / 10);
+    let mut steps = Vec::with_capacity(max_steps);
+    for i in 0..max_steps {
+        let slice = &raw[i * 10..(i + 1) * 10];
+        if slice.iter().all(|&b| b == 0xFF) {
+            break;
+        }
+        steps.push(MacroStep::from_bytes(slice));
+    }
+    steps
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MacroRecord {
     pub name: String,
@@ -988,6 +1013,24 @@ impl ConfigRecord {
         write_u32_le(&mut buf, 12, crc as u32);
         buf
     }
+
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(s)
+    }
+}
+
+impl ProfileSlot {
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(s)
+    }
 }
 
 #[cfg(test)]
@@ -1063,5 +1106,43 @@ mod tests {
                 assert!(wp >= 0.01 && sp + wp <= 1.0001);
             }
         }
+    }
+
+    #[test]
+    fn test_macro_steps_flash_roundtrip() {
+        let steps = vec![
+            MacroStep { duration_ms: 45, buttons: 0x2000, ..Default::default() },
+            MacroStep { duration_ms: 120, buttons: 0x0400 | 0x0800, ..Default::default() },
+            MacroStep { duration_ms: 30, buttons: 0x0080, ..Default::default() },
+        ];
+        let raw = encode_macro_steps(&steps);
+        assert_eq!(raw.len(), 30);
+        let decoded = decode_macro_steps(&raw, 10);
+        assert_eq!(decoded.len(), 3);
+        assert_eq!(decoded[0].duration_ms, 45);
+        assert_eq!(decoded[0].buttons, 0x2000);
+        assert_eq!(decoded[1].duration_ms, 120);
+        assert_eq!(decoded[1].buttons, 0x0C00);
+        assert_eq!(decoded[2].buttons, 0x0080);
+    }
+
+    #[test]
+    fn test_profile_slot_json_roundtrip() {
+        let mut slot = ProfileSlot::default();
+        slot.name = "Tournament".to_string();
+        slot.mappings[18] = 0x0400 | 0x0800; // LB+RB combo
+        let json = slot.to_json_pretty().expect("serialize should succeed");
+        let parsed = ProfileSlot::from_json(&json).expect("deserialize should succeed");
+        assert_eq!(parsed.name, "Tournament");
+        assert_eq!(parsed.mappings[18], 0x0C00);
+    }
+
+    #[test]
+    fn test_circularity_error_pct() {
+        assert!(crate::app::circularity_error_pct(&[1.0; 4]).is_none());
+        let perfect = crate::app::circularity_error_pct(&[1.0; 16]).unwrap();
+        assert!(perfect < 0.01);
+        let err = crate::app::circularity_error_pct(&[1.1; 16]).unwrap();
+        assert!((err - 10.0).abs() < 0.05);
     }
 }

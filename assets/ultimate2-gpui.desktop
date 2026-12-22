@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=8BitDo Ultimate 2 Configurator
+Comment=Native Linux configurator for 8BitDo Ultimate 2 controllers
+Exec=ultimate2-gpui
+Icon=input-gaming
+Terminal=false
+Categories=Utility;HardwareSettings;Game;
+Keywords=8bitdo;controller;gamepad;ultimate2;macro;rgb;

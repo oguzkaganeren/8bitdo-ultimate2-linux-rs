@@ -250,7 +250,77 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
             div()
                 .flex()
                 .flex_row()
-                .justify_end()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("rumble-test-left")
+                                .h(px(28.0))
+                                .px(px(12.0))
+                                .rounded(px(3.0))
+                                .bg(bg_control())
+                                .border_1()
+                                .border_color(border_keycap())
+                                .cursor_pointer()
+                                .hover(|s| s.border_color(accent_blue()))
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .font_family(mono_font())
+                                .text_color(accent_blue())
+                                .child("TEST LEFT")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.test_rumble(left_pct as u8, 0, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("rumble-test-right")
+                                .h(px(28.0))
+                                .px(px(12.0))
+                                .rounded(px(3.0))
+                                .bg(bg_control())
+                                .border_1()
+                                .border_color(border_keycap())
+                                .cursor_pointer()
+                                .hover(|s| s.border_color(accent_blue()))
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .font_family(mono_font())
+                                .text_color(accent_blue())
+                                .child("TEST RIGHT")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.test_rumble(0, right_pct as u8, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("rumble-test-both")
+                                .h(px(28.0))
+                                .px(px(12.0))
+                                .rounded(px(3.0))
+                                .bg(accent_blue_dim())
+                                .border_1()
+                                .border_color(accent_blue())
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .font_family(mono_font())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(accent_blue())
+                                .child("TEST PULSE")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.test_rumble(left_pct as u8, right_pct as u8, cx);
+                                })),
+                        ),
+                )
                 .child(
                     div()
                         .id("rumble-preset-reset")

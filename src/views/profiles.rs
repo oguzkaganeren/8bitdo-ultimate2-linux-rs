@@ -1,4 +1,4 @@
-use crate::app::UltimateApp;
+use crate::app::{profiles_dir, UltimateApp};
 use crate::model::*;
 use crate::protocol::ProfileSlot;
 use crate::views::micro_header;
@@ -24,8 +24,10 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 .children((0..3usize).map(|idx| {
                     let slot = &app.config.slots[idx];
                     let is_active = idx == cur;
+                    let is_editing = app.editing_profile_idx == Some(idx);
                     let enabled = slot.enabled;
                     let name = slot.name.clone();
+                    let edit_buf = app.editing_name_buf.clone();
                     let macro_count = slot
                         .macros
                         .iter()
@@ -37,6 +39,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                             slot.mappings[b] != def
                         })
                         .count();
+                    let other_slots: Vec<usize> = (0..3usize).filter(|&o| o != idx).collect();
 
                     div()
                         .id(("profile-card", idx))
@@ -105,13 +108,81 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                         .child(if enabled { "ENABLED" } else { "DISABLED" }),
                                 ),
                         )
-                        .child(
+                        // Profile name (or inline rename editor)
+                        .child(if is_editing {
                             div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(text_primary())
-                                .child(name),
-                        )
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded(px(2.0))
+                                .bg(bg_main())
+                                .border_1()
+                                .border_color(accent_amber())
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(mono_font())
+                                        .text_color(accent_amber())
+                                        .child(format!("{edit_buf}_")),
+                                )
+                                .child(
+                                    div()
+                                        .id(("profile-rename-ok", idx))
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .rounded(px(2.0))
+                                        .bg(accent_amber())
+                                        .text_size(px(9.0))
+                                        .font_family(mono_font())
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(bg_main())
+                                        .cursor_pointer()
+                                        .child("SAVE")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.commit_rename_profile(cx);
+                                        })),
+                                )
+                                .into_any_element()
+                        } else {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(text_primary())
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .id(("profile-rename", idx))
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(2.0))
+                                        .bg(bg_control())
+                                        .border_1()
+                                        .border_color(border_subtle())
+                                        .hover(|s| s.border_color(accent_blue()))
+                                        .text_size(px(9.0))
+                                        .font_family(mono_font())
+                                        .text_color(text_muted())
+                                        .cursor_pointer()
+                                        .child("RENAME")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.start_rename_profile(idx, cx);
+                                        })),
+                                )
+                                .into_any_element()
+                        })
                         .child(
                             div()
                                 .flex()
@@ -135,19 +206,21 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                     (slot.rumble_right * 100.0).round() as u32
                                 )),
                         )
+                        // Primary slot actions: Enable/Disable, Reset, Copy
                         .child(
                             div()
                                 .flex()
                                 .flex_row()
-                                .gap(px(6.0))
+                                .flex_wrap()
+                                .gap(px(5.0))
                                 .pt(px(8.0))
                                 .border_t_1()
                                 .border_color(border_subtle())
                                 .child(
                                     div()
                                         .id(("profile-toggle", idx))
-                                        .h(px(24.0))
-                                        .px(px(9.0))
+                                        .h(px(22.0))
+                                        .px(px(8.0))
                                         .rounded(px(2.0))
                                         .bg(bg_control())
                                         .border_1()
@@ -170,8 +243,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .child(
                                     div()
                                         .id(("profile-reset", idx))
-                                        .h(px(24.0))
-                                        .px(px(9.0))
+                                        .h(px(22.0))
+                                        .px(px(8.0))
                                         .rounded(px(2.0))
                                         .bg(bg_control())
                                         .border_1()
@@ -192,11 +265,86 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                             this.mark_dirty(cx);
                                             this.set_toast(format!("Slot {} reset", idx + 1), cx);
                                         })),
+                                )
+                                .children(other_slots.into_iter().map(|dst| {
+                                    div()
+                                        .id(("profile-copy", idx * 10 + dst))
+                                        .h(px(22.0))
+                                        .px(px(7.0))
+                                        .rounded(px(2.0))
+                                        .bg(bg_control())
+                                        .border_1()
+                                        .border_color(border_subtle())
+                                        .hover(|s| s.border_color(accent_blue()))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(9.0))
+                                        .font_family(mono_font())
+                                        .text_color(text_muted())
+                                        .cursor_pointer()
+                                        .child(format!("→S{}", dst + 1))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.copy_profile_slot(idx, dst, cx);
+                                        }))
+                                })),
+                        )
+                        // JSON Export / Import row
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .id(("profile-export", idx))
+                                        .flex_1()
+                                        .h(px(22.0))
+                                        .rounded(px(2.0))
+                                        .bg(bg_control())
+                                        .border_1()
+                                        .border_color(border_subtle())
+                                        .hover(|s| s.border_color(accent_blue()))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(9.0))
+                                        .font_family(mono_font())
+                                        .text_color(accent_blue())
+                                        .cursor_pointer()
+                                        .child("EXPORT JSON")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.export_profile_json(idx, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id(("profile-import", idx))
+                                        .flex_1()
+                                        .h(px(22.0))
+                                        .rounded(px(2.0))
+                                        .bg(bg_control())
+                                        .border_1()
+                                        .border_color(border_subtle())
+                                        .hover(|s| s.border_color(accent_amber()))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(9.0))
+                                        .font_family(mono_font())
+                                        .text_color(text_secondary())
+                                        .cursor_pointer()
+                                        .child("IMPORT JSON")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.import_profile_json(idx, cx);
+                                        })),
                                 ),
                         )
                 })),
         )
-        // Hardware mode summary bar
+        // Hardware mode & JSON path summary bar
         .child(
             div()
                 .p(px(14.0))
@@ -213,19 +361,20 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
-                        .child(micro_header("ONBOARD MEMORY MODE"))
+                        .child(micro_header("ONBOARD MEMORY & BACKUP PATH"))
                         .child(
                             div()
                                 .text_xs()
                                 .font_family(mono_font())
                                 .text_color(text_secondary())
                                 .child(format!(
-                                    "Mode: {}  |  Front LED bar reflects active hardware slot.",
+                                    "Mode: {}  |  JSON dir: {}",
                                     match app.config.gamepad_mode {
                                         0 => "Switch",
                                         1 => "Android",
                                         _ => "Windows / XInput",
-                                    }
+                                    },
+                                    profiles_dir().display()
                                 )),
                         ),
                 )

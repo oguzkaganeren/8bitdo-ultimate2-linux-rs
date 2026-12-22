@@ -1,7 +1,9 @@
 use crate::app::UltimateApp;
 use crate::device::Transport;
 use crate::model::*;
-use crate::protocol::{format_keycode, short_keycode_label, KEYCODE_TABLE, PHYSICAL_BUTTONS};
+use crate::protocol::{
+    format_keycode, short_keycode_label, COMBO_BITS, KEYCODE_TABLE, PHYSICAL_BUTTONS,
+};
 use crate::views::micro_header;
 use gpui_kit::*;
 
@@ -1435,29 +1437,185 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     )
                     .child(
                         div()
-                            .id("reset-all-map")
-                            .h(px(22.0))
-                            .px(px(9.0))
-                            .rounded(px(2.0))
-                            .bg(bg_control())
-                            .border_1()
-                            .border_color(border_keycap())
-                            .cursor_pointer()
-                            .hover(|s| s.border_color(accent_blue()).text_color(text_primary()))
                             .flex()
+                            .flex_row()
                             .items_center()
-                            .text_size(px(10.0))
-                            .font_family(mono_font())
-                            .text_color(text_secondary())
-                            .child("RESET ALL")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.current_slot_mut().mappings =
-                                    crate::protocol::default_mappings();
-                                this.apply_mapping_now(cx);
-                            })),
+                            .gap(px(6.0))
+                            // Single | Combo toggle
+                            .child(
+                                div()
+                                    .h(px(22.0))
+                                    .rounded(px(2.0))
+                                    .bg(bg_control())
+                                    .border_1()
+                                    .border_color(border_subtle())
+                                    .flex()
+                                    .flex_row()
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .id("map-mode-single")
+                                            .px(px(8.0))
+                                            .h_full()
+                                            .bg(if !app.combo_mode {
+                                                accent_blue_dim()
+                                            } else {
+                                                rgba(0x00000000)
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .text_size(px(10.0))
+                                            .font_family(mono_font())
+                                            .text_color(if !app.combo_mode {
+                                                accent_blue()
+                                            } else {
+                                                text_secondary()
+                                            })
+                                            .child("SINGLE")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.combo_mode = false;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("map-mode-combo")
+                                            .px(px(8.0))
+                                            .h_full()
+                                            .border_l_1()
+                                            .border_color(border_subtle())
+                                            .bg(if app.combo_mode {
+                                                accent_blue_dim()
+                                            } else {
+                                                rgba(0x00000000)
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .text_size(px(10.0))
+                                            .font_family(mono_font())
+                                            .text_color(if app.combo_mode {
+                                                accent_blue()
+                                            } else {
+                                                text_secondary()
+                                            })
+                                            .child("COMBO")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.combo_mode = true;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("reset-all-map")
+                                    .h(px(22.0))
+                                    .px(px(9.0))
+                                    .rounded(px(2.0))
+                                    .bg(bg_control())
+                                    .border_1()
+                                    .border_color(border_keycap())
+                                    .cursor_pointer()
+                                    .hover(|s| {
+                                        s.border_color(accent_blue()).text_color(text_primary())
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(10.0))
+                                    .font_family(mono_font())
+                                    .text_color(text_secondary())
+                                    .child("RESET ALL")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.current_slot_mut().mappings =
+                                            crate::protocol::default_mappings();
+                                        this.apply_mapping_now(cx);
+                                    })),
+                            ),
                     ),
             )
-            .child(
+            .child(if app.combo_mode {
+                let all_combo_mask: u32 = COMBO_BITS.iter().fold(0u32, |acc, &(_, b)| acc | b);
+                let active_combo = current_code & all_combo_mask;
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .font_family(mono_font())
+                            .text_color(text_muted())
+                            .child("MULTI-BUTTON COMBO: toggle multiple outputs to fire simultaneously (e.g. LB+RB on a back paddle)."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(4.0))
+                            .children(COMBO_BITS.iter().enumerate().map(|(i, &(label, bit))| {
+                                let is_on = (active_combo & bit) != 0;
+                                div()
+                                    .id(("combo-opt", i))
+                                    .min_w(px(54.0))
+                                    .h(px(26.0))
+                                    .px(px(9.0))
+                                    .rounded(px(2.0))
+                                    .bg(if is_on { accent_blue() } else { bg_control() })
+                                    .border_1()
+                                    .border_color(if is_on {
+                                        accent_blue()
+                                    } else {
+                                        border_keycap()
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| s.border_color(accent_blue()))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.0))
+                                    .font_family(mono_font())
+                                    .font_weight(if is_on {
+                                        FontWeight::BOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if is_on { bg_main() } else { text_primary() })
+                                    .child(label)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let btn = this.selected_button;
+                                        let cur = this.current_slot().mappings[btn] & all_combo_mask;
+                                        this.current_slot_mut().mappings[btn] = cur ^ bit;
+                                        this.apply_mapping_now(cx);
+                                    }))
+                            }))
+                            .child(
+                                div()
+                                    .id("combo-clear-btn")
+                                    .h(px(26.0))
+                                    .px(px(10.0))
+                                    .rounded(px(2.0))
+                                    .bg(bg_control())
+                                    .border_1()
+                                    .border_color(border_keycap())
+                                    .cursor_pointer()
+                                    .hover(|s| s.border_color(accent_red()))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(11.0))
+                                    .font_family(mono_font())
+                                    .text_color(text_secondary())
+                                    .child("CLEAR")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let btn = this.selected_button;
+                                        this.current_slot_mut().mappings[btn] = 0;
+                                        this.apply_mapping_now(cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            } else {
                 div()
                     .flex()
                     .flex_row()
@@ -1505,7 +1663,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 this.current_slot_mut().mappings[btn] = code;
                                 this.apply_mapping_now(cx);
                             }))
-                    })),
-            ),
+                    }))
+                    .into_any_element()
+            }),
     )
 }

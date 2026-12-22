@@ -1,18 +1,91 @@
 use crate::app::UltimateApp;
 use crate::model::*;
 use crate::protocol::LedTheme;
-use crate::views::{micro_header, slider_bar};
+use crate::views::{micro_header, slider_bar, slider_bar_scrub};
 use gpui_kit::*;
+
+fn rainbow_24() -> [u32; 24] {
+    std::array::from_fn(|i| {
+        let h = (i as f32 / 24.0) * 6.0;
+        let x = 1.0 - ((h % 2.0) - 1.0).abs();
+        let (r, g, b) = match h as u32 {
+            0 => (1.0, x, 0.0),
+            1 => (x, 1.0, 0.0),
+            2 => (0.0, 1.0, x),
+            3 => (0.0, x, 1.0),
+            4 => (x, 0.0, 1.0),
+            _ => (1.0, 0.0, x),
+        };
+        (((r * 255.0) as u32) << 16) | (((g * 255.0) as u32) << 8) | ((b * 255.0) as u32)
+    })
+}
+
+fn dual_tone_24(left: u32, right: u32) -> [u32; 24] {
+    std::array::from_fn(|i| if i < 12 { left } else { right })
+}
+
+fn active_editable_color(app: &UltimateApp) -> u32 {
+    if app.rgb_tab == RgbModeTab::Custom {
+        return app.rgb_brush_color;
+    }
+    let slot = app.current_slot();
+    match (app.config.active_theme, app.rgb_edit_bg) {
+        (LedTheme::Dynamic, false) => slot.led_dynamic_color,
+        (LedTheme::Dynamic, true) => slot.led_dynamic_bg,
+        (LedTheme::Hotwheel, false) => slot.led_hotwheel_color,
+        (LedTheme::Hotwheel, true) => slot.led_hotwheel_bg,
+        (LedTheme::Custom, _) => app.rgb_brush_color,
+        (LedTheme::Off, _) => slot.led_dynamic_color,
+    }
+}
+
+fn apply_color_change(this: &mut UltimateApp, col: u32, cx: &mut Context<UltimateApp>) {
+    let col = col & 0x00FF_FFFF;
+    if this.rgb_tab == RgbModeTab::Custom {
+        this.rgb_brush_color = col;
+        cx.notify();
+        return;
+    }
+    let active = this.config.active_theme;
+    let edit_bg = this.rgb_edit_bg;
+    if active == LedTheme::Custom {
+        this.rgb_brush_color = col;
+    }
+    let s = this.current_slot_mut();
+    match (active, edit_bg) {
+        (LedTheme::Dynamic, false) => s.led_dynamic_color = col,
+        (LedTheme::Dynamic, true) => s.led_dynamic_bg = col,
+        (LedTheme::Hotwheel, false) => s.led_hotwheel_color = col,
+        (LedTheme::Hotwheel, true) => s.led_hotwheel_bg = col,
+        (LedTheme::Custom, _) => s.led_custom = [col; 24],
+        (LedTheme::Off, _) => {
+            s.led_dynamic_color = col;
+            this.config.active_theme = LedTheme::Dynamic;
+        }
+    }
+    this.apply_led_now(cx);
+}
 
 pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElement {
     let slot = app.current_slot();
     let theme = app.config.active_theme;
     let rgb_tab = app.rgb_tab;
     let speed = slot.led_hotwheel_speed as u32;
-    let primary_color = match theme {
+    let edit_col = active_editable_color(app);
+    let r_ch = (edit_col >> 16) & 0xFF;
+    let g_ch = (edit_col >> 8) & 0xFF;
+    let b_ch = edit_col & 0xFF;
+
+    let left_ring_color = match theme {
         LedTheme::Dynamic => slot.led_dynamic_color,
         LedTheme::Hotwheel => slot.led_hotwheel_color,
         LedTheme::Custom => slot.led_custom[0],
+        LedTheme::Off => 0x1e293b,
+    };
+    let right_ring_color = match theme {
+        LedTheme::Dynamic => slot.led_dynamic_bg,
+        LedTheme::Hotwheel => slot.led_hotwheel_bg,
+        LedTheme::Custom => slot.led_custom[12],
         LedTheme::Off => 0x1e293b,
     };
 
@@ -27,7 +100,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         // Left control panel
         .child(
             div()
-                .w(px(320.0))
+                .w(px(330.0))
                 .p(px(14.0))
                 .rounded(px(4.0))
                 .bg(bg_card())
@@ -70,7 +143,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 } else {
                                     text_secondary()
                                 })
-                                .child("Default")
+                                .child("Effects")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.rgb_tab = RgbModeTab::Default;
                                     cx.notify();
@@ -100,9 +173,10 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 } else {
                                     text_secondary()
                                 })
-                                .child("Custom")
+                                .child("24-LED Painter")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.rgb_tab = RgbModeTab::Custom;
+                                    this.config.active_theme = LedTheme::Custom;
                                     cx.notify();
                                 })),
                         ),
@@ -132,7 +206,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                         let active = theme == t;
                                         div()
                                             .id(("led-theme", i))
-                                            .h(px(28.0))
+                                            .h(px(26.0))
                                             .px(px(10.0))
                                             .rounded(px(2.0))
                                             .bg(if active {
@@ -167,12 +241,114 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                             .child(t.label())
                                             .child(if active { "ACTIVE" } else { "" })
                                             .on_click(cx.listener(move |this, _, _, cx| {
+                                                if t == LedTheme::Custom {
+                                                    this.rgb_tab = RgbModeTab::Custom;
+                                                }
                                                 this.set_led_theme(t, cx);
                                             }))
                                     }),
                                 ),
                         ),
                 )
+                // Primary | Background color channel target (in Effects mode)
+                .child(if rgb_tab == RgbModeTab::Default {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("rgb-target-fg")
+                                .flex_1()
+                                .h(px(24.0))
+                                .rounded(px(2.0))
+                                .bg(if !app.rgb_edit_bg {
+                                    accent_blue_dim()
+                                } else {
+                                    bg_control()
+                                })
+                                .border_1()
+                                .border_color(if !app.rgb_edit_bg {
+                                    accent_blue()
+                                } else {
+                                    border_subtle()
+                                })
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(10.0))
+                                .font_family(mono_font())
+                                .text_color(if !app.rgb_edit_bg {
+                                    accent_blue()
+                                } else {
+                                    text_secondary()
+                                })
+                                .child("PRIMARY COLOR")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.rgb_edit_bg = false;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("rgb-target-bg")
+                                .flex_1()
+                                .h(px(24.0))
+                                .rounded(px(2.0))
+                                .bg(if app.rgb_edit_bg {
+                                    accent_blue_dim()
+                                } else {
+                                    bg_control()
+                                })
+                                .border_1()
+                                .border_color(if app.rgb_edit_bg {
+                                    accent_blue()
+                                } else {
+                                    border_subtle()
+                                })
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(10.0))
+                                .font_family(mono_font())
+                                .text_color(if app.rgb_edit_bg {
+                                    accent_blue()
+                                } else {
+                                    text_secondary()
+                                })
+                                .child("BACKGROUND COLOR")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.rgb_edit_bg = true;
+                                    cx.notify();
+                                })),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(2.0))
+                        .bg(bg_control())
+                        .border_1()
+                        .border_color(border_subtle())
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .items_center()
+                        .child(micro_header("BRUSH COLOR (CLICK LEDS ON RIGHT)"))
+                        .child(
+                            div()
+                                .w(px(16.0))
+                                .h(px(16.0))
+                                .rounded(px(2.0))
+                                .bg(rgb_u32(app.rgb_brush_color))
+                                .border_1()
+                                .border_color(text_primary()),
+                        )
+                        .into_any_element()
+                })
                 // Speed slider
                 .child(slider_bar(
                     "rgb-speed",
@@ -202,7 +378,66 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                         }
                     },
                 ))
-                // Color swatches
+                // RGB Direct-Scrub Channel Mixers
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(micro_header(format!("CUSTOM MIXER (#{:06X})", edit_col)))
+                        .child(slider_bar_scrub(
+                            "rgb-r",
+                            "Red",
+                            r_ch,
+                            0,
+                            255,
+                            format!("{r_ch}"),
+                            {
+                                let view = cx.entity().clone();
+                                move |v, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        let next = ((v & 0xFF) << 16) | (g_ch << 8) | b_ch;
+                                        apply_color_change(this, next, cx);
+                                    });
+                                }
+                            },
+                        ))
+                        .child(slider_bar_scrub(
+                            "rgb-g",
+                            "Green",
+                            g_ch,
+                            0,
+                            255,
+                            format!("{g_ch}"),
+                            {
+                                let view = cx.entity().clone();
+                                move |v, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        let next = (r_ch << 16) | ((v & 0xFF) << 8) | b_ch;
+                                        apply_color_change(this, next, cx);
+                                    });
+                                }
+                            },
+                        ))
+                        .child(slider_bar_scrub(
+                            "rgb-b",
+                            "Blue",
+                            b_ch,
+                            0,
+                            255,
+                            format!("{b_ch}"),
+                            {
+                                let view = cx.entity().clone();
+                                move |v, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        let next = (r_ch << 16) | (g_ch << 8) | (v & 0xFF);
+                                        apply_color_change(this, next, cx);
+                                    });
+                                }
+                            },
+                        )),
+                )
+                // Preset swatches
                 .child(
                     div()
                         .flex()
@@ -216,7 +451,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .gap(px(6.0))
                                 .flex_wrap()
                                 .children(RGB_SWATCHES.iter().enumerate().map(|(i, &col)| {
-                                    let sel = primary_color == col;
+                                    let sel = edit_col == col;
                                     div()
                                         .id(("swatch", i))
                                         .w(px(26.0))
@@ -231,25 +466,13 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                         })
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            let active = this.config.active_theme;
-                                            let s = this.current_slot_mut();
-                                            match active {
-                                                LedTheme::Dynamic => s.led_dynamic_color = col,
-                                                LedTheme::Hotwheel => s.led_hotwheel_color = col,
-                                                LedTheme::Custom => s.led_custom = [col; 24],
-                                                LedTheme::Off => {
-                                                    s.led_dynamic_color = col;
-                                                    s.led_custom = [col; 24];
-                                                    this.config.active_theme = LedTheme::Dynamic;
-                                                }
-                                            }
-                                            this.apply_led_now(cx);
+                                            apply_color_change(this, col, cx);
                                         }))
                                 })),
                         ),
                 ),
         )
-        // Right panel: Fire Ring Live Preview
+        // Right panel: Fire Ring Live Preview & Interactive 24-LED Zone Painter
         .child(
             div()
                 .flex_1()
@@ -261,7 +484,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(16.0))
+                .gap(px(14.0))
                 .child(
                     div()
                         .w_full()
@@ -281,7 +504,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .child(format!(
                                     "{} | #{:06X}",
                                     theme.label().to_uppercase(),
-                                    primary_color
+                                    edit_col
                                 )),
                         ),
                 )
@@ -290,7 +513,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                         .flex()
                         .flex_row()
                         .gap(px(36.0))
-                        .py(px(12.0))
+                        .py(px(10.0))
                         .items_center()
                         .child(
                             div()
@@ -299,7 +522,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .rounded_full()
                                 .bg(bg_main())
                                 .border_4()
-                                .border_color(rgb_u32(primary_color))
+                                .border_color(rgb_u32(left_ring_color))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -327,7 +550,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .rounded_full()
                                 .bg(bg_main())
                                 .border_4()
-                                .border_color(rgb_u32(primary_color))
+                                .border_color(rgb_u32(right_ring_color))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -349,35 +572,157 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 ),
                         ),
                 )
+                // Interactive 24-LED Zone Array
                 .child(
                     div()
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
-                        .child(micro_header("24-ZONE LED ARRAY"))
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .items_center()
+                                .child(micro_header("24-ZONE LED ARRAY (CLICK ANY LED TO PAINT)"))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .id("led-preset-fill")
+                                                .px(px(7.0))
+                                                .py(px(2.0))
+                                                .rounded(px(2.0))
+                                                .bg(bg_control())
+                                                .border_1()
+                                                .border_color(border_keycap())
+                                                .cursor_pointer()
+                                                .hover(|s| s.border_color(accent_blue()))
+                                                .text_size(px(9.0))
+                                                .font_family(mono_font())
+                                                .text_color(text_secondary())
+                                                .child("FILL")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let c = this.rgb_brush_color;
+                                                    this.current_slot_mut().led_custom = [c; 24];
+                                                    this.config.active_theme = LedTheme::Custom;
+                                                    this.rgb_tab = RgbModeTab::Custom;
+                                                    this.apply_led_now(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("led-preset-rainbow")
+                                                .px(px(7.0))
+                                                .py(px(2.0))
+                                                .rounded(px(2.0))
+                                                .bg(bg_control())
+                                                .border_1()
+                                                .border_color(border_keycap())
+                                                .cursor_pointer()
+                                                .hover(|s| s.border_color(accent_blue()))
+                                                .text_size(px(9.0))
+                                                .font_family(mono_font())
+                                                .text_color(accent_blue())
+                                                .child("RAINBOW")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.current_slot_mut().led_custom = rainbow_24();
+                                                    this.config.active_theme = LedTheme::Custom;
+                                                    this.rgb_tab = RgbModeTab::Custom;
+                                                    this.apply_led_now(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("led-preset-dual")
+                                                .px(px(7.0))
+                                                .py(px(2.0))
+                                                .rounded(px(2.0))
+                                                .bg(bg_control())
+                                                .border_1()
+                                                .border_color(border_keycap())
+                                                .cursor_pointer()
+                                                .hover(|s| s.border_color(accent_blue()))
+                                                .text_size(px(9.0))
+                                                .font_family(mono_font())
+                                                .text_color(accent_amber())
+                                                .child("DUAL-TONE")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.current_slot_mut().led_custom =
+                                                        dual_tone_24(0x5ac8fa, 0xf2d675);
+                                                    this.config.active_theme = LedTheme::Custom;
+                                                    this.rgb_tab = RgbModeTab::Custom;
+                                                    this.apply_led_now(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("led-preset-clear")
+                                                .px(px(7.0))
+                                                .py(px(2.0))
+                                                .rounded(px(2.0))
+                                                .bg(bg_control())
+                                                .border_1()
+                                                .border_color(border_keycap())
+                                                .cursor_pointer()
+                                                .hover(|s| s.border_color(accent_red()))
+                                                .text_size(px(9.0))
+                                                .font_family(mono_font())
+                                                .text_color(text_muted())
+                                                .child("OFF")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.current_slot_mut().led_custom = [0; 24];
+                                                    this.config.active_theme = LedTheme::Custom;
+                                                    this.rgb_tab = RgbModeTab::Custom;
+                                                    this.apply_led_now(cx);
+                                                })),
+                                        ),
+                                ),
+                        )
                         .child(
                             div()
                                 .flex()
                                 .flex_row()
                                 .flex_wrap()
-                                .gap(px(4.0))
+                                .gap(px(5.0))
                                 .children((0..24usize).map(|i| {
                                     let c = if theme == LedTheme::Off {
                                         0x151c28
                                     } else if theme == LedTheme::Custom {
                                         slot.led_custom[i]
+                                    } else if i < 12 {
+                                        left_ring_color
                                     } else {
-                                        primary_color
+                                        right_ring_color
                                     };
                                     div()
                                         .id(("led-dot", i))
-                                        .w(px(18.0))
-                                        .h(px(18.0))
-                                        .rounded(px(2.0))
+                                        .w(px(24.0))
+                                        .h(px(24.0))
+                                        .rounded(px(3.0))
                                         .bg(rgb_u32(c))
                                         .border_1()
                                         .border_color(border_subtle())
+                                        .cursor_pointer()
+                                        .hover(|s| s.border_color(text_primary()))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(8.0))
+                                        .font_family(mono_font())
+                                        .text_color(rgba(0x0b0e14aa))
+                                        .child(format!("{:02}", i + 1))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let brush = this.rgb_brush_color;
+                                            this.current_slot_mut().led_custom[i] = brush;
+                                            this.config.active_theme = LedTheme::Custom;
+                                            this.rgb_tab = RgbModeTab::Custom;
+                                            this.apply_led_now(cx);
+                                        }))
                                 })),
                         ),
                 ),

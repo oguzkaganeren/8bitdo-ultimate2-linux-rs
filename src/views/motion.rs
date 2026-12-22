@@ -137,6 +137,69 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         .w_full()
         .max_w(px(960.0))
         .mx_auto()
+        // Honest IMU telemetry source banner + optional stick-derived graph preview toggle
+        .child(
+            div()
+                .px(px(12.0))
+                .py(px(8.0))
+                .rounded(px(4.0))
+                .bg(bg_card())
+                .border_1()
+                .border_color(border_subtle())
+                .flex()
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_family(mono_font())
+                        .text_color(text_secondary())
+                        .child(if app.imu_simulate {
+                            "TELEMETRY SOURCE: STICK-DERIVED PREVIEW (SIMULATED) — Onboard gyro settings below write to flash."
+                        } else {
+                            "TELEMETRY SOURCE: RAW IMU NOT STREAMED OVER XINPUT — Onboard gyro settings below write directly to flash."
+                        }),
+                )
+                .child(
+                    div()
+                        .id("imu-sim-toggle")
+                        .h(px(22.0))
+                        .px(px(9.0))
+                        .rounded(px(2.0))
+                        .bg(if app.imu_simulate {
+                            accent_amber_dim()
+                        } else {
+                            bg_control()
+                        })
+                        .border_1()
+                        .border_color(if app.imu_simulate {
+                            accent_amber()
+                        } else {
+                            border_keycap()
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(accent_blue()))
+                        .flex()
+                        .items_center()
+                        .text_size(px(10.0))
+                        .font_family(mono_font())
+                        .text_color(if app.imu_simulate {
+                            accent_amber()
+                        } else {
+                            text_secondary()
+                        })
+                        .child(if app.imu_simulate {
+                            "SIM PREVIEW: ON"
+                        } else {
+                            "SIM PREVIEW: OFF"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.imu_simulate = !this.imu_simulate;
+                            cx.notify();
+                        })),
+                ),
+        )
         // Live Dual Sparklines (padbench style)
         .child(
             div()

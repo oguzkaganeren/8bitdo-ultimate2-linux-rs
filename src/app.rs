@@ -1,27 +1,49 @@
-use crate::device::{ControllerConnection, DeviceInfo, Transport};
+use crate::device::{
+    discover_devices, ControllerConnection, DeviceInfo, DiscoveredDevice, Transport,
+};
 use crate::model::*;
-use crate::protocol::{ConfigRecord, DInputState, LedTheme, ProfileSlot};
+use crate::protocol::{
+    ConfigRecord, DInputState, LedTheme, MacroStep, ProfileSlot, COMBO_BITS,
+};
 use crate::views;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::VecDeque;
+use std::fs;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub struct UltimateApp {
+    pub focus_handle: FocusHandle,
     pub active_tab: AppTab,
     pub controller_side: ControllerSide,
     pub rgb_tab: RgbModeTab,
     pub selected_button: usize,
+    pub combo_mode: bool,
     pub selected_macro: usize,
+    pub selected_macro_step: Option<usize>,
+    pub recording_macro: bool,
+    pub last_record_at: Option<Instant>,
+    pub prev_recorded_bits: u16,
+    pub rgb_brush_color: u32,
+    pub rgb_edit_bg: bool,
+    pub imu_simulate: bool,
+    pub editing_profile_idx: Option<usize>,
+    pub editing_name_buf: String,
     pub config: ConfigRecord,
     pub connection: Option<ControllerConnection>,
+    pub discovered_devices: Vec<DiscoveredDevice>,
     pub device_info: DeviceInfo,
     pub live_state: Option<DInputState>,
     pub dirty: bool,
     pub toast: Option<String>,
-    pub last_report_at: Option<Instant>,
+    pub toast_expires_at: Option<Instant>,
     pub poll_intervals_ms: VecDeque<f32>,
     pub imu_history: VecDeque<[f32; 6]>,
+    pub ls_trail: VecDeque<(f32, f32)>,
+    pub rs_trail: VecDeque<(f32, f32)>,
+    pub ls_outer_samples: Vec<f32>,
+    pub rs_outer_samples: Vec<f32>,
 }
 
 const RIGHT_PRIMARY_TABS: [(AppTab, &str); 4] = [
@@ -42,6 +64,33 @@ const LEFT_SYSTEM_TABS: [(AppTab, &str); 2] = [
     (AppTab::Settings, "DEVICE"),
 ];
 
+fn live_state_to_macro_bits(st: &DInputState) -> u16 {
+    let mut bits = 0u16;
+    for &(name, bit) in COMBO_BITS {
+        if st.is_pressed(name) {
+            bits |= bit as u16;
+        }
+    }
+    bits
+}
+
+pub fn profiles_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("ultimate2-gpui").join("profiles")
+}
+
+/// Computes average radial circularity error (%) from outer stick samples (`r >= 0.80`).
+pub fn circularity_error_pct(samples: &[f32]) -> Option<f32> {
+    if samples.len() < 8 {
+        return None;
+    }
+    let sum_err: f32 = samples.iter().map(|&r| (r - 1.0).abs()).sum();
+    Some((sum_err / samples.len() as f32) * 100.0)
+}
+
 impl UltimateApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mut imu_history = VecDeque::with_capacity(64);
@@ -49,20 +98,36 @@ impl UltimateApp {
             imu_history.push_back([0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
         }
         let mut app = Self {
+            focus_handle: cx.focus_handle(),
             active_tab: AppTab::Mapping,
             controller_side: ControllerSide::Front,
             rgb_tab: RgbModeTab::Default,
             selected_button: 0,
+            combo_mode: false,
             selected_macro: 0,
+            selected_macro_step: None,
+            recording_macro: false,
+            last_record_at: None,
+            prev_recorded_bits: 0,
+            rgb_brush_color: 0x5ac8fa,
+            rgb_edit_bg: false,
+            imu_simulate: false,
+            editing_profile_idx: None,
+            editing_name_buf: String::new(),
             config: ConfigRecord::default(),
             connection: None,
+            discovered_devices: Vec::new(),
             device_info: DeviceInfo::default(),
             live_state: None,
             dirty: false,
             toast: None,
-            last_report_at: None,
+            toast_expires_at: None,
             poll_intervals_ms: VecDeque::with_capacity(64),
             imu_history,
+            ls_trail: VecDeque::with_capacity(180),
+            rs_trail: VecDeque::with_capacity(180),
+            ls_outer_samples: Vec::with_capacity(256),
+            rs_outer_samples: Vec::with_capacity(256),
         };
         app.try_auto_connect(cx);
         app.start_input_loop(cx);
@@ -71,48 +136,131 @@ impl UltimateApp {
 
     pub fn start_input_loop(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let mut ticks_since_scan: u32 = 0;
+            let mut ticks: u32 = 0;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
                     .await;
                 let keep_going = this.update(cx, |app, cx| {
-                    ticks_since_scan = ticks_since_scan.saturating_add(1);
-                    if let Some(ref mut conn) = app.connection {
-                        let changed = conn.poll_live_input();
-                        if changed {
-                            let now = Instant::now();
-                            if let Some(prev) = app.last_report_at {
-                                let dt = now.duration_since(prev).as_secs_f32() * 1000.0;
-                                if dt > 0.0 && dt < 200.0 {
-                                    if app.poll_intervals_ms.len() >= 48 {
-                                        app.poll_intervals_ms.pop_front();
-                                    }
-                                    app.poll_intervals_ms.push_back(dt);
-                                }
-                            }
-                            app.last_report_at = Some(now);
+                    ticks = ticks.wrapping_add(1);
+                    let mut needs_notify = false;
 
-                            let st = conn.live_state.clone();
-                            let gx = ((st.rx as f32 - 128.0) / 128.0) * 180.0;
-                            let gy = ((st.ry as f32 - 128.0) / 128.0) * 180.0;
-                            let gz = ((st.lx as f32 - 128.0) / 128.0) * 120.0;
-                            let ax = ((st.lx as f32 - 128.0) / 128.0) * 1.2;
-                            let ay = ((st.ly as f32 - 128.0) / 128.0) * 1.2;
-                            let az =
-                                1.0 - (st.rt as f32 / 255.0) * 0.4 + (st.lt as f32 / 255.0) * 0.4;
-                            if app.imu_history.len() >= 48 {
-                                app.imu_history.pop_front();
-                            }
-                            app.imu_history.push_back([gx, gy, gz, ax, ay, az]);
-
-                            app.live_state = Some(st);
-                            app.device_info.battery = conn.info.battery;
-                            cx.notify();
+                    // Auto-dismiss expired toast banner
+                    if let Some(exp) = app.toast_expires_at {
+                        if Instant::now() >= exp {
+                            app.toast = None;
+                            app.toast_expires_at = None;
+                            needs_notify = true;
                         }
-                    } else if ticks_since_scan >= 120 {
-                        ticks_since_scan = 0;
+                    }
+
+                    // Hot-unplug check (~1x/sec)
+                    let mut unplugged = false;
+                    if let Some(ref mut conn) = app.connection {
+                        if ticks % 60 == 0 && !conn.check_device_present() {
+                            unplugged = true;
+                        } else {
+                            let changed = conn.poll_live_input();
+                            if conn.is_disconnected() {
+                                unplugged = true;
+                            } else if changed {
+                                let st = conn.live_state.clone();
+                                app.poll_intervals_ms = conn.poll_intervals_ms.clone();
+
+                                // Stick circularity trails
+                                let lx = ((st.lx as f32 - 128.0) / 128.0).clamp(-1.25, 1.25);
+                                let ly = ((st.ly as f32 - 128.0) / 128.0).clamp(-1.25, 1.25);
+                                let lr = (lx * lx + ly * ly).sqrt();
+                                if lr > 0.08 {
+                                    if app.ls_trail.len() >= 160 {
+                                        app.ls_trail.pop_front();
+                                    }
+                                    app.ls_trail.push_back((lx, ly));
+                                    if lr >= 0.80 && app.ls_outer_samples.len() < 400 {
+                                        app.ls_outer_samples.push(lr);
+                                    }
+                                }
+                                let rx = ((st.rx as f32 - 128.0) / 128.0).clamp(-1.25, 1.25);
+                                let ry = ((st.ry as f32 - 128.0) / 128.0).clamp(-1.25, 1.25);
+                                let rr = (rx * rx + ry * ry).sqrt();
+                                if rr > 0.08 {
+                                    if app.rs_trail.len() >= 160 {
+                                        app.rs_trail.pop_front();
+                                    }
+                                    app.rs_trail.push_back((rx, ry));
+                                    if rr >= 0.80 && app.rs_outer_samples.len() < 400 {
+                                        app.rs_outer_samples.push(rr);
+                                    }
+                                }
+
+                                // Live Macro Recording
+                                if app.recording_macro {
+                                    let bits = live_state_to_macro_bits(&st);
+                                    if bits != 0 && bits != app.prev_recorded_bits {
+                                        let now = Instant::now();
+                                        let dt = app
+                                            .last_record_at
+                                            .map(|t| {
+                                                now.duration_since(t)
+                                                    .as_millis()
+                                                    .clamp(15, 2000)
+                                                    as u16
+                                            })
+                                            .unwrap_or(50);
+                                        app.last_record_at = Some(now);
+                                        let sel = app.selected_macro.min(3);
+                                        let slot_idx = (app.config.cur_slot as usize).min(2);
+                                        let steps = &mut app.config.slots[slot_idx].macros[sel].steps;
+                                        if steps.len() < 200 {
+                                            steps.push(MacroStep {
+                                                duration_ms: dt,
+                                                buttons: bits,
+                                                ..Default::default()
+                                            });
+                                            app.dirty = true;
+                                        }
+                                    }
+                                    app.prev_recorded_bits = bits;
+                                }
+
+                                // Optional stick-derived IMU preview (only when explicitly enabled)
+                                if app.imu_simulate {
+                                    let gx = rx * 180.0;
+                                    let gy = ry * 180.0;
+                                    let gz = lx * 120.0;
+                                    let ax = lx * 1.2;
+                                    let ay = ly * 1.2;
+                                    let az = 1.0 - (st.rt as f32 / 255.0) * 0.4
+                                        + (st.lt as f32 / 255.0) * 0.4;
+                                    if app.imu_history.len() >= 48 {
+                                        app.imu_history.pop_front();
+                                    }
+                                    app.imu_history.push_back([gx, gy, gz, ax, ay, az]);
+                                }
+
+                                app.live_state = Some(st);
+                                app.device_info.battery = conn.info.battery;
+                                needs_notify = true;
+                            }
+                        }
+                    } else if ticks % 120 == 0 {
                         app.try_auto_connect(cx);
+                        return;
+                    }
+
+                    if unplugged {
+                        app.connection = None;
+                        app.live_state = None;
+                        app.poll_intervals_ms.clear();
+                        app.device_info = DeviceInfo::default();
+                        app.discovered_devices = discover_devices();
+                        app.recording_macro = false;
+                        app.set_toast("Controller disconnected — Preview Mode", cx);
+                        return;
+                    }
+
+                    if needs_notify {
+                        cx.notify();
                     }
                 });
                 if keep_going.is_err() {
@@ -140,30 +288,136 @@ impl UltimateApp {
 
     pub fn set_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
         self.toast = Some(msg.into());
+        self.toast_expires_at = Some(Instant::now() + Duration::from_secs(4));
         cx.notify();
+    }
+
+    pub fn reset_stick_trails(&mut self, cx: &mut Context<Self>) {
+        self.ls_trail.clear();
+        self.rs_trail.clear();
+        self.ls_outer_samples.clear();
+        self.rs_outer_samples.clear();
+        self.set_toast("Stick circularity trail reset", cx);
+    }
+
+    pub fn toggle_macro_recording(&mut self, cx: &mut Context<Self>) {
+        self.recording_macro = !self.recording_macro;
+        self.last_record_at = Some(Instant::now());
+        self.prev_recorded_bits = 0;
+        if self.recording_macro {
+            self.set_toast("Recording macro — press buttons on controller", cx);
+        } else {
+            self.set_toast("Macro recording stopped", cx);
+        }
+    }
+
+    pub fn test_rumble(&mut self, left_pct: u8, right_pct: u8, cx: &mut Context<Self>) {
+        let Some(ref conn) = self.connection else {
+            self.set_toast("Connect controller to test rumble", cx);
+            return;
+        };
+        match conn.test_rumble(left_pct, right_pct, 350) {
+            Ok(()) => self.set_toast(
+                format!("Rumble pulse L:{left_pct}% R:{right_pct}%"),
+                cx,
+            ),
+            Err(e) => self.set_toast(format!("Rumble test failed: {e}"), cx),
+        }
     }
 
     pub fn select_profile(&mut self, idx: usize, cx: &mut Context<Self>) {
         let s = idx.min(2);
         self.config.cur_slot = s as u16;
         self.config.slots[s].enabled = true;
+        self.selected_macro_step = None;
         let name = self.current_slot().name.clone();
         if let Some(ref mut conn) = self.connection {
             if conn.info.can_write_config {
                 match conn.switch_profile(s) {
                     Ok(()) => {
                         self.dirty = false;
-                        self.set_toast(format!("SLOT {} ACTIVE", s + 1), cx);
+                        self.set_toast(format!("Slot {} active ({name})", s + 1), cx);
                     }
                     Err(e) => {
                         self.dirty = true;
-                        self.set_toast(format!("ERR: {e}"), cx);
+                        self.set_toast(format!("Slot switch error: {e}"), cx);
                     }
                 }
                 return;
             }
         }
-        self.set_toast(format!("SLOT {}: {name}", s + 1), cx);
+        self.set_toast(format!("Slot {}: {name}", s + 1), cx);
+    }
+
+    pub fn start_rename_profile(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let s = idx.min(2);
+        self.editing_profile_idx = Some(s);
+        self.editing_name_buf = self.config.slots[s].name.clone();
+        cx.notify();
+    }
+
+    pub fn commit_rename_profile(&mut self, cx: &mut Context<Self>) {
+        if let Some(idx) = self.editing_profile_idx.take() {
+            let trimmed = self.editing_name_buf.trim();
+            if !trimmed.is_empty() {
+                self.config.slots[idx.min(2)].name = trimmed.chars().take(15).collect();
+                self.dirty = true;
+                self.set_toast(format!("Renamed Slot {}", idx + 1), cx);
+                return;
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn copy_profile_slot(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let src = from.min(2);
+        let dst = to.min(2);
+        if src == dst {
+            return;
+        }
+        let mut cloned = self.config.slots[src].clone();
+        cloned.name = format!("{} Copy", cloned.name.chars().take(10).collect::<String>());
+        self.config.slots[dst] = cloned;
+        self.dirty = true;
+        self.set_toast(format!("Copied S{} -> S{}", src + 1, dst + 1), cx);
+    }
+
+    pub fn export_profile_json(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let s = idx.min(2);
+        let dir = profiles_dir();
+        if let Err(e) = fs::create_dir_all(&dir) {
+            self.set_toast(format!("Export failed: {e}"), cx);
+            return;
+        }
+        let slot = &self.config.slots[s];
+        let path = dir.join(format!("slot{}.json", s + 1));
+        match slot.to_json_pretty() {
+            Ok(json) => match fs::write(&path, json) {
+                Ok(()) => self.set_toast(format!("Exported to {}", path.display()), cx),
+                Err(e) => self.set_toast(format!("Export write error: {e}"), cx),
+            },
+            Err(e) => self.set_toast(format!("Serialize error: {e}"), cx),
+        }
+    }
+
+    pub fn import_profile_json(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let s = idx.min(2);
+        let dir = profiles_dir();
+        let path = dir.join(format!("slot{}.json", s + 1));
+        match fs::read_to_string(&path) {
+            Ok(text) => match ProfileSlot::from_json(&text) {
+                Ok(imported) => {
+                    self.config.slots[s] = imported;
+                    self.dirty = true;
+                    self.set_toast(format!("Imported {} into S{}", path.display(), s + 1), cx);
+                }
+                Err(e) => self.set_toast(format!("Invalid JSON: {e}"), cx),
+            },
+            Err(_) => self.set_toast(
+                format!("No file at {} (Export first)", path.display()),
+                cx,
+            ),
+        }
     }
 
     pub fn set_led_theme(&mut self, theme: LedTheme, cx: &mut Context<Self>) {
@@ -181,18 +435,18 @@ impl UltimateApp {
                 match conn.apply_mapping_config(slot_idx, &mappings) {
                     Ok(()) => {
                         self.dirty = false;
-                        self.set_toast(format!("SAVED S{}", slot_idx + 1), cx);
+                        self.set_toast(format!("Mapping saved to S{}", slot_idx + 1), cx);
                     }
                     Err(e) => {
                         self.dirty = true;
-                        self.set_toast(format!("ERR: {e}"), cx);
+                        self.set_toast(format!("Write error: {e}"), cx);
                     }
                 }
                 return;
             }
         }
         self.dirty = true;
-        self.set_toast("Preview Mode", cx);
+        self.set_toast("Preview Mode (no hardware write)", cx);
     }
 
     pub fn apply_led_now(&mut self, cx: &mut Context<Self>) {
@@ -213,67 +467,137 @@ impl UltimateApp {
                 ) {
                     Ok(()) => {
                         self.dirty = false;
-                        self.set_toast(format!("RGB: {}", theme.label().to_uppercase()), cx);
+                        self.set_toast(format!("RGB: {}", theme.label()), cx);
                     }
                     Err(e) => {
                         self.dirty = true;
-                        self.set_toast(format!("ERR: {e}"), cx);
+                        self.set_toast(format!("RGB write error: {e}"), cx);
                     }
                 }
                 return;
             }
         }
         self.dirty = true;
-        self.set_toast(format!("RGB PREVIEW: {}", theme.label().to_uppercase()), cx);
+        self.set_toast(format!("RGB Preview: {}", theme.label()), cx);
+    }
+
+    fn finish_connect(&mut self, mut conn: ControllerConnection, cx: &mut Context<Self>) {
+        if conn.info.can_write_config {
+            if let Some(raw) = conn.read_config() {
+                if let Some(mut decoded) = ConfigRecord::decode(&raw) {
+                    if let Some(t) = conn.get_led_theme() {
+                        decoded.active_theme = t;
+                    }
+                    conn.load_all_macros(&mut decoded);
+                    self.config = decoded;
+                }
+            }
+        }
+        let msg = if conn.info.permission_note.is_some() {
+            "Permission denied on /dev/hidraw — see Device tab".to_string()
+        } else {
+            format!("Connected: {}", conn.info.model_name)
+        };
+        self.device_info = conn.info.clone();
+        self.connection = Some(conn);
+        self.poll_intervals_ms.clear();
+        self.dirty = false;
+        self.set_toast(msg, cx);
     }
 
     pub fn try_auto_connect(&mut self, cx: &mut Context<Self>) {
-        if let Some(mut conn) = ControllerConnection::auto_connect() {
-            if conn.info.can_write_config {
-                if let Some(raw) = conn.read_config() {
-                    if let Some(mut decoded) = ConfigRecord::decode(&raw) {
-                        if let Some(t) = conn.get_led_theme() {
-                            decoded.active_theme = t;
-                        }
-                        self.config = decoded;
-                    }
-                }
+        self.discovered_devices = discover_devices();
+        if let Some(first) = self.discovered_devices.first().cloned() {
+            if let Some(conn) = ControllerConnection::connect_to_device(&first) {
+                self.finish_connect(conn, cx);
+                return;
             }
-            let msg = if conn.info.permission_note.is_some() {
-                "PERM DENIED".to_string()
-            } else {
-                format!("{} OK", conn.info.transport.short_label())
-            };
-            self.device_info = conn.info.clone();
-            self.connection = Some(conn);
-            self.dirty = false;
-            self.toast = Some(msg);
-        } else {
-            self.connection = None;
-            self.device_info = DeviceInfo::default();
-            self.toast = Some("Preview Mode".to_string());
         }
-        cx.notify();
+        self.connection = None;
+        self.live_state = None;
+        self.poll_intervals_ms.clear();
+        self.device_info = DeviceInfo::default();
+        self.set_toast("No controller found — Preview Mode", cx);
+    }
+
+    pub fn connect_discovered_index(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(dev) = self.discovered_devices.get(idx).cloned() else {
+            return;
+        };
+        // Drop old connection first so its fd & reader thread are cleanly released.
+        self.connection = None;
+        if let Some(conn) = ControllerConnection::connect_to_device(&dev) {
+            self.finish_connect(conn, cx);
+        } else {
+            self.set_toast(format!("Failed to open {}", dev.hidraw_path.display()), cx);
+        }
     }
 
     pub fn sync_to_controller(&mut self, cx: &mut Context<Self>) {
         let Some(ref mut conn) = self.connection else {
-            self.set_toast("NO HARDWARE", cx);
+            self.set_toast("No hardware connected", cx);
             return;
         };
         if !conn.info.can_write_config {
-            self.set_toast("READ-ONLY", cx);
+            self.set_toast("Read-only connection mode", cx);
             return;
         }
         let encoded = self.config.encode(conn.raw_config.as_ref().map(|b| &b[..]));
         match conn.write_config(&encoded) {
             Ok(()) => {
+                let macro_res = conn.save_all_macros(&self.config);
                 let _ = conn.set_led_theme(self.config.active_theme);
                 self.dirty = false;
-                self.set_toast("SYNCED", cx);
+                match macro_res {
+                    Ok(()) => self.set_toast("All slots & macros synced to flash", cx),
+                    Err(e) => self.set_toast(format!("Config synced; macro warning: {e}"), cx),
+                }
             }
             Err(e) => {
-                self.set_toast(format!("ERR: {e}"), cx);
+                self.set_toast(format!("Sync error: {e}"), cx);
+            }
+        }
+    }
+
+    fn handle_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // Inline profile name editor captures typing
+        if self.editing_profile_idx.is_some() {
+            let key = event.keystroke.key.as_str();
+            match key {
+                "enter" => self.commit_rename_profile(cx),
+                "escape" => {
+                    self.editing_profile_idx = None;
+                    cx.notify();
+                }
+                "backspace" => {
+                    self.editing_name_buf.pop();
+                    cx.notify();
+                }
+                _ => {
+                    if let Some(ref ch) = event.keystroke.key_char {
+                        if self.editing_name_buf.chars().count() < 15
+                            && !ch.chars().any(|c| c.is_control())
+                        {
+                            self.editing_name_buf.push_str(ch);
+                            cx.notify();
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        let mods = &event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        if (mods.control || mods.platform) && key == "s" {
+            self.sync_to_controller(cx);
+        } else if !mods.control && !mods.alt && !mods.platform {
+            match key {
+                "1" => self.select_profile(0, cx),
+                "2" => self.select_profile(1, cx),
+                "3" => self.select_profile(2, cx),
+                "r" => self.try_auto_connect(cx),
+                _ => {}
             }
         }
     }
@@ -343,7 +667,7 @@ impl UltimateApp {
             )
     }
 
-    /// Minimal top-edge HUD (reWASD style: top-left Config/Slots/Apply, top-center view label, top-right status)
+    /// Minimal top-edge HUD
     fn render_top_perimeter(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let cur_slot = (self.config.cur_slot as usize).min(2);
         let transport = self.device_info.transport;
@@ -351,13 +675,13 @@ impl UltimateApp {
             Transport::Usb => "USB",
             Transport::Dongle24G => "2.4G",
             Transport::Bluetooth => "BT",
-            Transport::Demo => "USB / 2.4G",
+            Transport::Demo => "PREVIEW",
         };
         let bat_text = self
             .device_info
             .battery
             .map(|b| format!("{b}%"))
-            .unwrap_or_else(|| "88%".to_string());
+            .unwrap_or_else(|| "—".to_string());
 
         div()
             .w_full()
@@ -368,7 +692,7 @@ impl UltimateApp {
             .flex_row()
             .justify_between()
             .items_center()
-            // Top-left cluster: Profile name + S1|S2|S3 + Apply (reWASD top-left corner)
+            // Top-left cluster: Profile name + S1|S2|S3 + Apply
             .child(
                 div()
                     .flex()
@@ -489,7 +813,7 @@ impl UltimateApp {
                             } else {
                                 text_secondary()
                             })
-                            .child(if self.dirty { "Apply" } else { "Synced" })
+                            .child(if self.dirty { "Apply (Ctrl+S)" } else { "Synced" })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sync_to_controller(cx);
                             })),
@@ -536,7 +860,11 @@ impl UltimateApp {
                             .items_center()
                             .text_size(px(11.0))
                             .font_family(mono_font())
-                            .text_color(text_secondary())
+                            .text_color(if transport == Transport::Demo {
+                                text_muted()
+                            } else {
+                                text_secondary()
+                            })
                             .child(transport_pill),
                     )
                     .child(
@@ -551,7 +879,11 @@ impl UltimateApp {
                             .items_center()
                             .text_size(px(11.0))
                             .font_family(mono_font())
-                            .text_color(accent_blue())
+                            .text_color(if self.device_info.battery.is_some() {
+                                accent_blue()
+                            } else {
+                                text_muted()
+                            })
                             .child(bat_text),
                     )
                     .child(
@@ -578,18 +910,18 @@ impl UltimateApp {
             )
     }
 
-    /// Minimal left-edge HUD: bottom-anchored System icons (Slots/Device) + hardware status badge (reWASD bottom-left style)
+    /// Minimal left-edge HUD: bottom-anchored System icons (Slots/Device) + hardware status badge
     fn render_left_edge(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.active_tab;
         let transport = self.device_info.transport;
         let is_live = transport != Transport::Demo;
-        let status_text = self.toast.clone().unwrap_or_else(|| {
-            if is_live {
-                "Connected".to_string()
-            } else {
-                "Preview Mode".to_string()
-            }
-        });
+        let badge_status = if self.device_info.permission_note.is_some() {
+            "PERM"
+        } else if is_live {
+            transport.short_label()
+        } else {
+            "DEMO"
+        };
 
         div()
             .w(px(68.0))
@@ -602,7 +934,6 @@ impl UltimateApp {
             .justify_end()
             .items_center()
             .gap(px(10.0))
-            // System icon group (bottom-left)
             .child(
                 div()
                     .flex()
@@ -613,9 +944,7 @@ impl UltimateApp {
                         Self::edge_icon_btn(tab, lbl, active, "left-sys", i, cx)
                     })),
             )
-            // Divider
             .child(div().w(px(28.0)).h(px(1.0)).bg(border_subtle()))
-            // Compact hardware telemetry badge (clicking opens Device diagnostics)
             .child(
                 div()
                     .id("bottom-left-device-badge")
@@ -624,7 +953,13 @@ impl UltimateApp {
                     .rounded(px(3.0))
                     .bg(bg_card())
                     .border_1()
-                    .border_color(if is_live { accent_blue() } else { border_subtle() })
+                    .border_color(if self.device_info.permission_note.is_some() {
+                        accent_amber()
+                    } else if is_live {
+                        accent_blue()
+                    } else {
+                        border_subtle()
+                    })
                     .cursor_pointer()
                     .hover(|s| s.border_color(accent_blue()))
                     .flex()
@@ -640,7 +975,13 @@ impl UltimateApp {
                             .w(px(6.0))
                             .h(px(6.0))
                             .rounded(px(1.0))
-                            .bg(if is_live { accent_blue() } else { text_muted() }),
+                            .bg(if self.device_info.permission_note.is_some() {
+                                accent_amber()
+                            } else if is_live {
+                                accent_green()
+                            } else {
+                                text_muted()
+                            }),
                     )
                     .child(
                         div()
@@ -654,16 +995,12 @@ impl UltimateApp {
                             .text_size(px(8.0))
                             .font_family(mono_font())
                             .text_color(text_muted())
-                            .child(if status_text.len() > 7 {
-                                status_text[..7].to_string()
-                            } else {
-                                status_text
-                            }),
+                            .child(badge_status),
                     ),
             )
     }
 
-    /// Minimal right-edge HUD: two floating categorical icon clusters (reWASD right-edge style)
+    /// Minimal right-edge HUD: two floating categorical icon clusters
     fn render_right_edge(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.active_tab;
 
@@ -678,7 +1015,6 @@ impl UltimateApp {
             .justify_center()
             .items_center()
             .gap(px(14.0))
-            // Upper categorical cluster: Input & Mechanics (Map, Macro, Stick, Trig)
             .child(
                 div()
                     .flex()
@@ -694,9 +1030,7 @@ impl UltimateApp {
                             }),
                     ),
             )
-            // Subtle hairline separator between categories
             .child(div().w(px(28.0)).h(px(1.0)).bg(border_subtle()))
-            // Lower categorical cluster: Haptics, Lighting & IMU (Rumble, RGB, Gyro)
             .child(
                 div()
                     .flex()
@@ -716,7 +1050,11 @@ impl UltimateApp {
 }
 
 impl Render for UltimateApp {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus_handle.is_focused(window) {
+            window.focus(&self.focus_handle, cx);
+        }
+
         let content = match self.active_tab {
             AppTab::Profiles => views::profiles::render(self, cx).into_any_element(),
             AppTab::Mapping => views::mapping::render(self, cx).into_any_element(),
@@ -729,16 +1067,19 @@ impl Render for UltimateApp {
             AppTab::Settings => views::settings::render(self, cx).into_any_element(),
         };
 
+        let toast_msg = self.toast.clone();
+
         div()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
             .size_full()
             .bg(bg_main())
             .text_color(text_primary())
             .flex()
             .flex_col()
             .overflow_hidden()
-            // Floating minimal top corner HUDs
+            .relative()
             .child(self.render_top_perimeter(cx))
-            // Center stage flanked by minimal left-bottom & right-rail icon clusters
             .child(
                 div()
                     .flex_1()
@@ -762,5 +1103,39 @@ impl Render for UltimateApp {
                     )
                     .child(self.render_right_edge(cx)),
             )
+            // Floating auto-dismissing toast notification
+            .when_some(toast_msg, |el, msg| {
+                let is_err = msg.contains("error")
+                    || msg.contains("Error")
+                    || msg.contains("failed")
+                    || msg.contains("denied");
+                el.child(
+                    div()
+                        .id("floating-toast")
+                        .absolute()
+                        .bottom(px(16.0))
+                        .right(px(84.0))
+                        .px(px(12.0))
+                        .py(px(7.0))
+                        .rounded(px(4.0))
+                        .bg(if is_err {
+                            rgb(0x2a1418)
+                        } else {
+                            bg_card_hover()
+                        })
+                        .border_1()
+                        .border_color(if is_err { accent_red() } else { accent_blue() })
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toast = None;
+                            this.toast_expires_at = None;
+                            cx.notify();
+                        }))
+                        .text_xs()
+                        .font_family(mono_font())
+                        .text_color(if is_err { accent_red() } else { text_primary() })
+                        .child(msg),
+                )
+            })
     }
 }
