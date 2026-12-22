@@ -13,6 +13,7 @@ depends=(
   'desktop-file-utils'
   'fontconfig'
   'freetype2'
+  'hicolor-icon-theme'
   'libxkbcommon'
   'libxkbcommon-x11'
   'vulkan-icd-loader'
@@ -30,4 +31,19 @@ package() {
 
   install -Dm644 "${srcdir}/99-8bitdo-ultimate2.rules" \
     "${pkgdir}/usr/lib/udev/rules.d/99-8bitdo-ultimate2.rules"
+
+  install -Dm644 "${srcdir}/icons/32x32.png" \
+    "${pkgdir}/usr/share/icons/hicolor/32x32/apps/ultimate2-gpui.png"
+
+  install -Dm644 "${srcdir}/icons/64x64.png" \
+    "${pkgdir}/usr/share/icons/hicolor/64x64/apps/ultimate2-gpui.png"
+
+  install -Dm644 "${srcdir}/icons/128x128.png" \
+    "${pkgdir}/usr/share/icons/hicolor/128x128/apps/ultimate2-gpui.png"
+
+  install -Dm644 "${srcdir}/icons/256x256.png" \
+    "${pkgdir}/usr/share/icons/hicolor/256x256/apps/ultimate2-gpui.png"
+
+  install -Dm644 "${srcdir}/icons/ultimate2-gpui.svg" \
+    "${pkgdir}/usr/share/icons/hicolor/scalable/apps/ultimate2-gpui.svg"
 }

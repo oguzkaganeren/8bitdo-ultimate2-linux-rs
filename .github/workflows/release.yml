@@ -82,12 +82,13 @@ jobs:
       - name: Package binary
         id: package
         run: |
-          mkdir -p dist
+          mkdir -p dist/icons
           cp target/release/ultimate2-gpui dist/
           cp assets/ultimate2-gpui.desktop dist/
           cp assets/99-8bitdo-ultimate2.rules dist/
+          cp assets/icons/32x32.png assets/icons/64x64.png assets/icons/128x128.png assets/icons/256x256.png assets/icons/ultimate2-gpui.svg dist/icons/
           TARBALL="dist/8bitdo-ultimate2-linux-rs-v${{ steps.version.outputs.new_version }}-linux-x86_64.tar.gz"
-          tar -czf "$TARBALL" -C dist ultimate2-gpui ultimate2-gpui.desktop 99-8bitdo-ultimate2.rules
+          tar -czf "$TARBALL" -C dist ultimate2-gpui ultimate2-gpui.desktop 99-8bitdo-ultimate2.rules icons
           echo "sha256=$(sha256sum "$TARBALL" | cut -d' ' -f1)" >> $GITHUB_OUTPUT
 
       - name: Update PKGBUILD
