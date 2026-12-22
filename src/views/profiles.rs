@@ -259,8 +259,10 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                         .child("RESET")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
-                                            let mut fresh = ProfileSlot::default();
-                                            fresh.name = format!("Profile {}", idx + 1);
+                                            let fresh = ProfileSlot {
+                                                name: format!("Profile {}", idx + 1),
+                                                ..Default::default()
+                                            };
                                             this.config.slots[idx] = fresh;
                                             this.mark_dirty(cx);
                                             this.set_toast(format!("Slot {} reset", idx + 1), cx);

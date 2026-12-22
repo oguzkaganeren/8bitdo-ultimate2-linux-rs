@@ -188,6 +188,7 @@ pub fn crc16_modbus(data: &[u8]) -> u16 {
 }
 
 /// Build a 64-byte vendor HID request frame.
+#[allow(clippy::too_many_arguments)]
 pub fn build_request(
     cmd: u16,
     sub: u16,
@@ -426,7 +427,7 @@ pub fn decode_utf16be_name(raw: &[u8]) -> String {
         return String::new();
     }
     let mut units = Vec::with_capacity(raw.len() / 2);
-    for chunk in raw.chunks_exact(2) {
+    for chunk in raw.as_chunks::<2>().0 {
         let u = u16::from_be_bytes([chunk[0], chunk[1]]);
         if u == 0 {
             break;
@@ -719,10 +720,12 @@ pub struct ConfigRecord {
 
 impl Default for ConfigRecord {
     fn default() -> Self {
-        let mut s0 = ProfileSlot::default();
-        s0.name = "MasterChief1".to_string();
-        s0.led_dynamic_color = 0x0000_B4FF;
-        s0.led_dynamic_bg = 0x00FF_0088;
+        let mut s0 = ProfileSlot {
+            name: "MasterChief1".to_string(),
+            led_dynamic_color: 0x0000_B4FF,
+            led_dynamic_bg: 0x00FF_0088,
+            ..Default::default()
+        };
         s0.macros[0] = MacroRecord {
             name: "Combo A-B-Y".to_string(),
             gamepad_mode: 3,
@@ -746,30 +749,34 @@ impl Default for ConfigRecord {
             ],
         };
 
-        let mut s1 = ProfileSlot::default();
-        s1.name = "FPS Pro".to_string();
-        s1.lt_end = 128;
-        s1.rt_end = 128;
-        s1.ls_start = 5;
-        s1.rs_start = 4;
-        s1.rumble_left = 0.35;
-        s1.rumble_right = 0.35;
-        s1.sixaxis_sensitivity = 7;
-        s1.sixaxis_dead_comp = 12;
+        let mut s1 = ProfileSlot {
+            name: "FPS Pro".to_string(),
+            lt_end: 128,
+            rt_end: 128,
+            ls_start: 5,
+            rs_start: 4,
+            rumble_left: 0.35,
+            rumble_right: 0.35,
+            sixaxis_sensitivity: 7,
+            sixaxis_dead_comp: 12,
+            ..Default::default()
+        };
         s1.mappings[18] = 0x0000_2000; // PR -> A
         s1.mappings[19] = 0x0000_1000; // PL -> B
         s1.mappings[20] = 0x0000_0010; // L4 -> X
         s1.mappings[21] = 0x0000_0020; // R4 -> Y
 
-        let mut s2 = ProfileSlot::default();
-        s2.name = "Racing".to_string();
-        s2.enabled = false;
-        s2.lt_end = 255;
-        s2.rt_end = 255;
-        s2.rumble_left = 1.0;
-        s2.rumble_right = 0.85;
-        s2.led_dynamic_color = 0x00FF_4400;
-        s2.led_dynamic_bg = 0x00FF_AA00;
+        let s2 = ProfileSlot {
+            name: "Racing".to_string(),
+            enabled: false,
+            lt_end: 255,
+            rt_end: 255,
+            rumble_left: 1.0,
+            rumble_right: 0.85,
+            led_dynamic_color: 0x00FF_4400,
+            led_dynamic_bg: 0x00FF_AA00,
+            ..Default::default()
+        };
 
         Self {
             gamepad_mode: 3,
@@ -828,10 +835,10 @@ impl ConfigRecord {
             let mo = 224 + 92 * s;
             let mut mappings = default_mappings();
             if read_u32_le(buf, mo) == FLAG_ENABLED {
-                for i in 0..22 {
+                for (i, mapping) in mappings.iter_mut().enumerate() {
                     let v = read_u32_le(buf, mo + 4 + 4 * i);
                     if v != u32::MAX {
-                        mappings[i] = v;
+                        *mapping = v;
                     }
                 }
             }
@@ -1099,7 +1106,7 @@ mod tests {
         assert_eq!(decoded.slots[1].name, "FPS Pro");
         assert_eq!(decoded.slots[1].lt_end, 128);
         assert_eq!(decoded.slots[1].mappings[18], 0x0000_2000);
-        assert_eq!(decoded.slots[2].enabled, false);
+        assert!(!decoded.slots[2].enabled);
     }
 
     #[test]
@@ -1139,13 +1146,13 @@ mod tests {
         buf[18..20].copy_from_slice(&6u16.to_le_bytes()); // out-of-range cur_slot
         let decoded = ConfigRecord::decode(&buf).expect("erased flash should decode safely");
         assert_eq!(decoded.cur_slot, 0);
-        for s in 0..3 {
-            assert_eq!(decoded.slots[s].lt_start, 0);
-            assert_eq!(decoded.slots[s].lt_end, 255);
-            assert_eq!(decoded.slots[s].rt_start, 0);
-            assert_eq!(decoded.slots[s].rt_end, 255);
-            assert_eq!(decoded.slots[s].led_dynamic_color, 0x0000_B4FF);
-            assert_eq!(decoded.slots[s].led_hotwheel_speed, 8);
+        for slot in &decoded.slots {
+            assert_eq!(slot.lt_start, 0);
+            assert_eq!(slot.lt_end, 255);
+            assert_eq!(slot.rt_start, 0);
+            assert_eq!(slot.rt_end, 255);
+            assert_eq!(slot.led_dynamic_color, 0x0000_B4FF);
+            assert_eq!(slot.led_hotwheel_speed, 8);
         }
     }
 
@@ -1237,7 +1244,7 @@ mod tests {
         for s in [0u8, 1, 50, 98, 99, 100, 255] {
             for e in [0u8, 1, 50, 98, 99, 100, 255] {
                 let (sp, wp) = crate::views::trigger::compute_trigger_bar_ratios(s, e);
-                assert!(sp >= 0.0 && sp <= 1.0);
+                assert!((0.0..=1.0).contains(&sp));
                 assert!(wp >= 0.01 && sp + wp <= 1.0001);
             }
         }
@@ -1263,8 +1270,10 @@ mod tests {
 
     #[test]
     fn test_profile_slot_json_roundtrip() {
-        let mut slot = ProfileSlot::default();
-        slot.name = "Tournament".to_string();
+        let mut slot = ProfileSlot {
+            name: "Tournament".to_string(),
+            ..Default::default()
+        };
         slot.mappings[18] = 0x0400 | 0x0800; // LB+RB combo
         let json = slot.to_json_pretty().expect("serialize should succeed");
         let parsed = ProfileSlot::from_json(&json).expect("deserialize should succeed");

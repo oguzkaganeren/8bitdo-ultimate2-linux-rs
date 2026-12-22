@@ -157,7 +157,7 @@ impl UltimateApp {
                     // Hot-unplug check (~1x/sec)
                     let mut unplugged = false;
                     if let Some(ref mut conn) = app.connection {
-                        if ticks % 60 == 0 && !conn.check_device_present() {
+                        if ticks.is_multiple_of(60) && !conn.check_device_present() {
                             unplugged = true;
                         } else {
                             let changed = conn.poll_live_input();
@@ -243,7 +243,7 @@ impl UltimateApp {
                                 needs_notify = true;
                             }
                         }
-                    } else if ticks % 120 == 0 {
+                    } else if ticks.is_multiple_of(120) {
                         app.try_auto_connect(cx);
                         return;
                     }

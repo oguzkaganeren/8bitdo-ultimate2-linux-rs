@@ -67,6 +67,7 @@ const BACK_CALLOUTS: &[CalloutSpec] = &[
 ];
 
 /// Evaluates a cubic Bézier curve into smooth polyline segments.
+#[allow(clippy::too_many_arguments)]
 fn append_cubic(
     pb: &mut PathBuilder,
     ox: f32,
@@ -208,6 +209,7 @@ fn paint_orthogonal_line(
 }
 
 /// Interactive label hitbox placed directly on the separate LT / RT / LB / RB shoulder pieces.
+#[allow(clippy::too_many_arguments)]
 fn shoulder_hitbox(
     id: &'static str,
     label: &'static str,
@@ -249,6 +251,7 @@ fn shoulder_hitbox(
 }
 
 /// Slim padbench-style vertical live trigger actuation gauge flanking the controller shoulders.
+#[allow(clippy::too_many_arguments)]
 fn live_trigger_gauge(
     id: &'static str,
     label: &'static str,
@@ -398,6 +401,7 @@ fn callout_pill(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stick_hitbox(
     id: &'static str,
     cx_pos: f32,
@@ -471,6 +475,7 @@ fn stick_hitbox(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn abxy_btn(
     id: &'static str,
     label: &'static str,

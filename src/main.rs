@@ -25,7 +25,7 @@ fn main() {
                     ..Default::default()
                 },
                 cx,
-                |_, cx| cx.new(|cx| UltimateApp::new(cx)),
+                |_, cx| cx.new(UltimateApp::new),
             )
             .detach_and_log_err(cx);
         });

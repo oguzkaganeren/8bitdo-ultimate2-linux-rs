@@ -165,6 +165,7 @@ pub fn nav_icon(tab: AppTab, color: Rgba) -> impl IntoElement {
 }
 
 /// Reusable compact labeled horizontal slider built with sharp technical primitives.
+#[allow(clippy::too_many_arguments)]
 pub fn slider_bar(
     id: &'static str,
     label: impl Into<SharedString>,

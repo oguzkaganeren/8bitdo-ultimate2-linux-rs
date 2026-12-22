@@ -398,7 +398,7 @@ fn spawn_js_reader(
                 if got_event {
                     if let Some(prev) = last_packet_at {
                         let dt = now.duration_since(prev).as_secs_f32() * 1000.0;
-                        if dt >= 0.2 && dt < 200.0 {
+                        if (0.2..200.0).contains(&dt) {
                             if guard.poll_intervals_ms.len() >= 64 {
                                 guard.poll_intervals_ms.pop_front();
                             }
@@ -608,6 +608,7 @@ impl ControllerConnection {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn request(
         &mut self,
         cmd: u16,
@@ -972,6 +973,7 @@ impl ControllerConnection {
     }
 
     /// Immediately apply the active slot's LED configuration to the hardware controller.
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_led_config(
         &mut self,
         slot: usize,
@@ -1169,7 +1171,7 @@ impl ControllerConnection {
                     let now = Instant::now();
                     if let Some(prev) = self.last_dinput_report {
                         let dt = now.duration_since(prev).as_secs_f32() * 1000.0;
-                        if dt >= 0.2 && dt < 200.0 {
+                        if (0.2..200.0).contains(&dt) {
                             if self.poll_intervals_ms.len() >= 64 {
                                 self.poll_intervals_ms.pop_front();
                             }
