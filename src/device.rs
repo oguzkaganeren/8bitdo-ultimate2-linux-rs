@@ -9,11 +9,12 @@
 #![allow(dead_code)]
 
 use crate::protocol::{
-    build_request, crc16_modbus, decode_macro_steps, encode_macro_steps, parse_dinput, parse_reply,
-    ConfigRecord, DInputState, LedTheme, MacroStep, ANSWER_PAD, ANSWER_VERSION, CFG_SIZE, CHUNK,
-    CMD_COMMIT, CMD_GET_THEME, CMD_INFO, CMD_MACRO_ERASE, CMD_MACRO_READ, CMD_MACRO_WRITE,
-    CMD_READ, CMD_REPORT, CMD_SET_THEME, CMD_WRITE, COMMIT_KEY, COMMIT_KEY_BT, MACRO_AREA,
-    MACRO_CHUNK, PID_24G, PID_24G_DONGLE, PID_24G_IDLE, PID_BT_CONFIG, PID_BT_XINPUT,
+    build_request, crc16_modbus, decode_macro_steps, encode_macro_steps, led_section_offsets,
+    parse_dinput, parse_reply, ConfigRecord, DInputState, LedTheme, MacroStep, ANSWER_PAD,
+    ANSWER_VERSION, CFG_SIZE, CFG_SIZE_U2_BT, CHUNK, CMD_COMMIT, CMD_GET_THEME, CMD_INFO,
+    CMD_MACRO_ERASE, CMD_MACRO_READ, CMD_MACRO_WRITE, CMD_READ, CMD_REPORT, CMD_SET_THEME,
+    CMD_WRITE, COMMIT_KEY, COMMIT_KEY_BT, MACRO_AREA, MACRO_CHUNK, MODEL_U2_BT_DONGLE,
+    MODEL_U2_BT_WIRED, PID_24G, PID_24G_DONGLE, PID_24G_IDLE, PID_BT_CONFIG, PID_BT_XINPUT,
     PID_U2_DINPUT, PID_U2_DONGLE, PID_U2_USB_XINPUT, QUERY_PAD, QUERY_VERSION, REPORT_SIZE, VID,
 };
 use std::collections::VecDeque;
@@ -251,7 +252,8 @@ pub struct ControllerConnection {
     event_path: Option<PathBuf>,
     prefixed: bool,
     commit_key: u16,
-    pub raw_config: Option<[u8; CFG_SIZE]>,
+    pub cfg_size: usize,
+    pub raw_config: Option<Vec<u8>>,
     pub live_state: DInputState,
     pub poll_intervals_ms: VecDeque<f32>,
     last_dinput_report: Option<Instant>,
@@ -444,6 +446,7 @@ impl ControllerConnection {
                 event_path: best.event_path.clone(),
                 prefixed: false,
                 commit_key: COMMIT_KEY,
+                cfg_size: CFG_SIZE,
                 raw_config: None,
                 live_state: DInputState::default(),
                 poll_intervals_ms: VecDeque::with_capacity(64),
@@ -502,6 +505,7 @@ impl ControllerConnection {
             event_path: best.event_path.clone(),
             prefixed,
             commit_key,
+            cfg_size: CFG_SIZE,
             raw_config: None,
             live_state: DInputState::default(),
             poll_intervals_ms: VecDeque::with_capacity(64),
@@ -660,6 +664,17 @@ impl ControllerConnection {
                     self.info.firmware = fw_str;
                 }
             }
+            if info_data.len() >= 6 {
+                let model_id = u16::from_le_bytes([info_data[4], info_data[5]]);
+                if matches!(model_id, MODEL_U2_BT_WIRED | MODEL_U2_BT_DONGLE) {
+                    self.cfg_size = CFG_SIZE_U2_BT;
+                    self.info.model_name = if model_id == MODEL_U2_BT_DONGLE {
+                        "8BitDo Ultimate 2 Bluetooth (2.4GHz)".to_string()
+                    } else {
+                        "8BitDo Ultimate 2 Bluetooth (USB)".to_string()
+                    };
+                }
+            }
         }
         self.drain_hidraw();
         if self.write_report(QUERY_VERSION).is_ok() {
@@ -688,19 +703,20 @@ impl ControllerConnection {
         }
     }
 
-    pub fn read_config(&mut self) -> Option<[u8; CFG_SIZE]> {
+    pub fn read_config(&mut self) -> Option<Vec<u8>> {
         if !self.info.can_write_config {
             return None;
         }
-        let mut buf = [0u8; CFG_SIZE];
+        let cfg_size = self.cfg_size;
+        let mut buf = vec![0u8; cfg_size];
         let mut offset = 0usize;
-        while offset < CFG_SIZE {
-            let chunk = (CFG_SIZE - offset).min(CHUNK);
+        while offset < cfg_size {
+            let chunk = (cfg_size - offset).min(CHUNK);
             let data = self.request(
                 CMD_READ,
                 0,
                 &[],
-                CFG_SIZE as u32,
+                cfg_size as u32,
                 offset as u32,
                 Some(chunk as u16),
                 600,
@@ -709,26 +725,27 @@ impl ControllerConnection {
             buf[offset..offset + take].copy_from_slice(&data[..take]);
             offset += chunk;
         }
-        self.raw_config = Some(buf);
+        self.raw_config = Some(buf.clone());
         Some(buf)
     }
 
-    pub fn write_config(&mut self, cfg: &[u8; CFG_SIZE]) -> io::Result<()> {
+    pub fn write_config(&mut self, cfg: &[u8]) -> io::Result<()> {
         if !self.info.can_write_config {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Config channel not available on this connection mode",
             ));
         }
+        let cfg_size = cfg.len();
         let _ = self.request(CMD_REPORT, 0, &[], 0, 0, None, 300);
         let mut offset = 0usize;
-        while offset < CFG_SIZE {
-            let chunk = (CFG_SIZE - offset).min(CHUNK);
+        while offset < cfg_size {
+            let chunk = (cfg_size - offset).min(CHUNK);
             let res = self.request(
                 CMD_WRITE,
                 0,
                 &cfg[offset..offset + chunk],
-                CFG_SIZE as u32,
+                cfg_size as u32,
                 offset as u32,
                 Some(chunk as u16),
                 800,
@@ -745,7 +762,7 @@ impl ControllerConnection {
         let key = self.commit_key;
         let _ = self.request(CMD_COMMIT, key, &[], 0, 0, None, 3000);
         let _ = self.request(CMD_REPORT, 1, &[], 0, 0, None, 300);
-        self.raw_config = Some(*cfg);
+        self.raw_config = Some(cfg.to_vec());
         Ok(())
     }
 
@@ -756,6 +773,7 @@ impl ControllerConnection {
                 "Config channel not available on this connection mode",
             ));
         }
+        let cfg_size = self.cfg_size;
         let mut pos = 0usize;
         while pos < data.len() {
             let chunk = (data.len() - pos).min(CHUNK);
@@ -763,7 +781,7 @@ impl ControllerConnection {
                 CMD_WRITE,
                 0,
                 &data[pos..pos + chunk],
-                CFG_SIZE as u32,
+                cfg_size as u32,
                 (offset + pos) as u32,
                 Some(chunk as u16),
                 800,
@@ -778,7 +796,7 @@ impl ControllerConnection {
         }
         // Keep local raw_config cache synchronized with partial hardware writes.
         if let Some(ref mut raw) = self.raw_config {
-            if offset + data.len() <= CFG_SIZE {
+            if offset + data.len() <= raw.len() {
                 raw[offset..offset + data.len()].copy_from_slice(data);
             }
         }
@@ -787,12 +805,14 @@ impl ControllerConnection {
 
     /// Recomputes and writes the 4-byte CRC-16/MODBUS at offset 12 if `raw_config` is cached.
     fn sync_cached_crc(&mut self) {
-        if let Some(mut raw) = self.raw_config {
-            let crc = crc16_modbus(&raw[16..]) as u32;
-            let crc_bytes = crc.to_le_bytes();
-            raw[12..16].copy_from_slice(&crc_bytes);
-            self.raw_config = Some(raw);
-            let _ = self.write_slice(12, &crc_bytes);
+        if let Some(mut raw) = self.raw_config.clone() {
+            if raw.len() > 16 {
+                let crc = crc16_modbus(&raw[16..]) as u32;
+                let crc_bytes = crc.to_le_bytes();
+                raw[12..16].copy_from_slice(&crc_bytes);
+                self.raw_config = Some(raw);
+                let _ = self.write_slice(12, &crc_bytes);
+            }
         }
     }
 
@@ -966,33 +986,44 @@ impl ControllerConnection {
         if !self.info.can_write_config {
             return Ok(());
         }
+        if theme == LedTheme::Off {
+            return self.set_led_theme(LedTheme::Off);
+        }
         let s = slot.min(2);
         let _ = self.request(CMD_REPORT, 0, &[], 0, 0, None, 300);
 
+        // Ensure slot flag is enabled and active cur_slot points to this slot,
+        // otherwise the controller ignores per-slot LED colors when no custom slot is active.
+        let flag = 0x2020_0911u32.to_le_bytes();
+        let _ = self.write_slice(4 * s, &flag);
+        let cur = (s as u16).to_le_bytes();
+        let _ = self.write_slice(18, &cur);
+
+        let (ld_base, lh_base, lc_base) = led_section_offsets(self.cfg_size);
         let res = match theme {
             LedTheme::Dynamic => {
                 let mut buf = [0u8; 12];
-                buf[0..4].copy_from_slice(&0x2020_0911u32.to_le_bytes());
+                buf[0..4].copy_from_slice(&flag);
                 buf[4..8].copy_from_slice(&(dynamic_color & 0x00FF_FFFF).to_le_bytes());
                 buf[8..12].copy_from_slice(&(dynamic_bg & 0x00FF_FFFF).to_le_bytes());
-                self.write_slice(1208 + 12 * s, &buf)
+                self.write_slice(ld_base + 12 * s, &buf)
             }
             LedTheme::Hotwheel => {
                 let mut buf = [0u8; 16];
-                buf[0..4].copy_from_slice(&0x2020_0911u32.to_le_bytes());
+                buf[0..4].copy_from_slice(&flag);
                 buf[4..8].copy_from_slice(&(hotwheel_color & 0x00FF_FFFF).to_le_bytes());
                 buf[8..12].copy_from_slice(&(hotwheel_bg & 0x00FF_FFFF).to_le_bytes());
                 buf[12] = speed.clamp(1, 15);
-                self.write_slice(1244 + 16 * s, &buf)
+                self.write_slice(lh_base + 16 * s, &buf)
             }
             LedTheme::Custom => {
                 let mut buf = [0u8; 100];
-                buf[0..4].copy_from_slice(&0x2020_0911u32.to_le_bytes());
+                buf[0..4].copy_from_slice(&flag);
                 for (i, &c) in custom.iter().enumerate() {
                     let off = 4 + 4 * i;
                     buf[off..off + 4].copy_from_slice(&(c & 0x00FF_FFFF).to_le_bytes());
                 }
-                self.write_slice(1292 + 100 * s, &buf)
+                self.write_slice(lc_base + 100 * s, &buf)
             }
             LedTheme::Off => Ok(()),
         };

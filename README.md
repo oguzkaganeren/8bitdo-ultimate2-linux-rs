@@ -93,8 +93,9 @@ The configurator automatically detects 8BitDo devices (`VID 0x2DC8`) via `/sys/c
 
 | Model / Mode | VID:PID | Transport | Config Read/Write | Live Input |
 | :--- | :---: | :---: | :---: | :---: |
-| 8BitDo Ultimate 2 (USB XInput) | `2dc8:310b` | USB Cable | Yes (when config HID page present) | Yes (`/dev/input/js*`) |
-| 8BitDo Ultimate 2 (2.4GHz Dongle) | `2dc8:6013` | 2.4GHz Receiver | Yes | Yes (`/dev/input/js*`) |
+| 8BitDo Ultimate 2 Wireless (USB XInput) | `2dc8:310b` | USB Cable | Yes (`1592`B record) | Yes (`/dev/input/js*`) |
+| 8BitDo Ultimate 2 Bluetooth (USB / 2.4GHz) | `2dc8:310b` (`0x600F`/`0x6011`) | USB / 2.4GHz Receiver | Yes (`2768`B record) | Yes (`/dev/input/js*`) |
+| 8BitDo Ultimate 2 (2.4GHz Dongle) | `2dc8:6013` | 2.4GHz Receiver | Yes (`1592`B record) | Yes (`/dev/input/js*`) |
 | 8BitDo Ultimate 2 (DInput / Wireless) | `2dc8:6012` | Bluetooth / USB | Read-Only / Live | Yes (`/dev/hidraw*`) |
 | 8BitDo Ultimate BT (XInput) | `2dc8:3106` | USB / Wireless | Interface-dependent | Yes |
 | 8BitDo Ultimate BT (Config) | `2dc8:6007` | Bluetooth / USB | Yes | Yes |
@@ -148,7 +149,7 @@ src/
 ├── main.rs              # Application entrypoint & GPUI window setup (1260×780)
 ├── app.rs               # Root UltimateApp state, 60 Hz input/telemetry loop, HUD rails
 ├── device.rs            # /sys/class/hidraw discovery, non-blocking I/O, XInput keepalive
-├── protocol.rs          # 1592-byte config codec, HID command framing, keycode tables
+├── protocol.rs          # 1592/2768-byte config codec, HID command framing, keycode tables
 ├── model.rs             # Design tokens, color palette, tab enums, gyro key definitions
 └── views/
     ├── mod.rs           # Shared UI primitives (sliders, toggles, micro-headers, vector icons)
@@ -167,9 +168,11 @@ src/
 
 ## Protocol Overview
 
-- **Configuration Record**: `1592` bytes (`CFG_SIZE`) covering 3 onboard profile slots (`Slot 1–3`), active slot pointer, button mapping tables (`92` bytes/slot), stick dead zones, trigger ranges, feature bitmasks, rumble intensities, RGB themes (`Dynamic`, `Hotwheel`, `Custom` 24-LED arrays), and gyro parameters.
-- **Framing**: `64`-byte HID reports transferring payload in `45`-byte chunks (`CHUNK`) with offset verification and retry logic.
-- **Fast Partial Writes**: Switching profiles, remapping buttons, and updating RGB themes write only the affected slice and commit immediately (`CMD_COMMIT` with key `0x0123`), while **Apply / Sync** writes and commits the complete 1592-byte configuration record.
+- **Configuration Record (`1592`B vs `2768`B)**:
+  - **Ultimate 2 Wireless (`1592` bytes, `CFG_SIZE`)**: Covers 3 onboard profile slots (`Slot 1–3`), active slot pointer (`cur_slot` at offset `18`), button mapping tables (`224 + 92s`), stick dead zones (`152 + 8s`), trigger ranges (`176 + 8s`), rumble (`116 + 12s`), macros, gyro, and RGB LED sections (`Dynamic` at `1208 + 12s`, `Hotwheel` at `1244 + 16s`, `Custom` 24-LED array at `1292 + 100s`).
+  - **Ultimate 2 Bluetooth (`2768` bytes, `CFG_SIZE_U2_BT`)**: Automatically detected via `CMD_INFO` (`0x0100`) model IDs `0x600F` (USB wired) and `0x6011` (2.4GHz receiver). Reverse-engineered directly using **Wireshark (`USBPcap`)** packet captures of the official 8BitDo Ultimate Software V2: core sections (`0..500`, including rumble, sticks, triggers, and button mappings) share the same offsets, while the RGB LED sections are located at **`2384 + 12s`** (`Dynamic`), **`2420 + 16s`** (`Hotwheel` / Tracing RGB), and **`2468 + 100s`** (`Custom` 24-LED array, ending at byte `2768`).
+- **Framing**: `64`-byte vendor HID reports (`0x81 0x04` request / `0x02 0x04` reply) transferring payload in `45`-byte chunks (`CHUNK`) with `CRC-16/MODBUS` on payload frames and `CRC = 0x0000` on header-only commands (`CMD_COMMIT`, `CMD_REPORT`, `CMD_SET_THEME`).
+- **Fast Partial Writes**: Switching profiles, remapping buttons, and updating RGB themes write only the affected slice with the detected record size (`1592` or `2768`) and commit immediately (`CMD_COMMIT` with key `0x0123`), while **Apply / Sync** writes and commits the full configuration record.
 
 ---
 

@@ -146,7 +146,11 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .child("Effects")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.rgb_tab = RgbModeTab::Default;
-                                    cx.notify();
+                                    if this.config.active_theme == LedTheme::Custom {
+                                        this.set_led_theme(LedTheme::Dynamic, cx);
+                                    } else {
+                                        cx.notify();
+                                    }
                                 })),
                         )
                         .child(
@@ -176,8 +180,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .child("24-LED Painter")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.rgb_tab = RgbModeTab::Custom;
-                                    this.config.active_theme = LedTheme::Custom;
-                                    cx.notify();
+                                    this.set_led_theme(LedTheme::Custom, cx);
                                 })),
                         ),
                 )
@@ -241,9 +244,11 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                             .child(t.label())
                                             .child(if active { "ACTIVE" } else { "" })
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                if t == LedTheme::Custom {
-                                                    this.rgb_tab = RgbModeTab::Custom;
-                                                }
+                                                this.rgb_tab = if t == LedTheme::Custom {
+                                                    RgbModeTab::Custom
+                                                } else {
+                                                    RgbModeTab::Default
+                                                };
                                                 this.set_led_theme(t, cx);
                                             }))
                                     }),
@@ -396,7 +401,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 let view = cx.entity().clone();
                                 move |v, _, cx| {
                                     view.update(cx, |this, cx| {
-                                        let next = ((v & 0xFF) << 16) | (g_ch << 8) | b_ch;
+                                        let cur = active_editable_color(this);
+                                        let next = ((v & 0xFF) << 16) | (cur & 0x0000_FFFF);
                                         apply_color_change(this, next, cx);
                                     });
                                 }
@@ -413,7 +419,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 let view = cx.entity().clone();
                                 move |v, _, cx| {
                                     view.update(cx, |this, cx| {
-                                        let next = (r_ch << 16) | ((v & 0xFF) << 8) | b_ch;
+                                        let cur = active_editable_color(this);
+                                        let next = (cur & 0x00FF_00FF) | ((v & 0xFF) << 8);
                                         apply_color_change(this, next, cx);
                                     });
                                 }
@@ -430,7 +437,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 let view = cx.entity().clone();
                                 move |v, _, cx| {
                                     view.update(cx, |this, cx| {
-                                        let next = (r_ch << 16) | (g_ch << 8) | (v & 0xFF);
+                                        let cur = active_editable_color(this);
+                                        let next = (cur & 0x00FF_FF00) | (v & 0xFF);
                                         apply_color_change(this, next, cx);
                                     });
                                 }

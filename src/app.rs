@@ -452,6 +452,9 @@ impl UltimateApp {
     pub fn apply_led_now(&mut self, cx: &mut Context<Self>) {
         let slot_idx = (self.config.cur_slot as usize).min(2);
         let theme = self.config.active_theme;
+        if theme != LedTheme::Off {
+            self.config.slots[slot_idx].enabled = true;
+        }
         let s = &self.config.slots[slot_idx];
         let dyn_c = s.led_dynamic_color;
         let dyn_bg = s.led_dynamic_bg;
@@ -487,6 +490,11 @@ impl UltimateApp {
                 if let Some(mut decoded) = ConfigRecord::decode(&raw) {
                     if let Some(t) = conn.get_led_theme() {
                         decoded.active_theme = t;
+                        self.rgb_tab = if t == LedTheme::Custom {
+                            RgbModeTab::Custom
+                        } else {
+                            RgbModeTab::Default
+                        };
                     }
                     conn.load_all_macros(&mut decoded);
                     self.config = decoded;
@@ -542,7 +550,9 @@ impl UltimateApp {
             self.set_toast("Read-only connection mode", cx);
             return;
         }
-        let encoded = self.config.encode(conn.raw_config.as_ref().map(|b| &b[..]));
+        let encoded = self
+            .config
+            .encode_with_size(conn.raw_config.as_deref(), conn.cfg_size);
         match conn.write_config(&encoded) {
             Ok(()) => {
                 let macro_res = conn.save_all_macros(&self.config);

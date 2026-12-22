@@ -17,8 +17,22 @@ pub const PID_24G_IDLE: u16 = 0x3109;
 
 pub const CFG_SIZE: usize = 1592;
 pub const CFG_SIZE_BT: usize = 1652;
+pub const CFG_SIZE_U2_BT: usize = 2768;
 pub const CHUNK: usize = 45;
 pub const REPORT_SIZE: usize = 64;
+
+/// Model IDs reported in `CMD_INFO` bytes `4..6` that use the 2768-byte config record.
+pub const MODEL_U2_BT_WIRED: u16 = 0x600F;
+pub const MODEL_U2_BT_DONGLE: u16 = 0x6011;
+
+/// Returns `(led_dynamic_base, led_hotwheel_base, led_custom_base)` for a given config record size.
+pub fn led_section_offsets(cfg_size: usize) -> (usize, usize, usize) {
+    if cfg_size >= CFG_SIZE_U2_BT {
+        (2384, 2420, 2468)
+    } else {
+        (1208, 1244, 1292)
+    }
+}
 
 pub const CMD_WRITE: u16 = 1;
 pub const CMD_READ: u16 = 2;
@@ -188,7 +202,11 @@ pub fn build_request(
     let mut payload = vec![0u8; len];
     let copy_len = data.len().min(len);
     payload[..copy_len].copy_from_slice(&data[..copy_len]);
-    let crc = if with_crc { crc16_modbus(&payload) } else { 0 };
+    let crc = if with_crc && len > 0 {
+        crc16_modbus(&payload)
+    } else {
+        0
+    };
 
     let mut body = Vec::with_capacity(1 + 16 + len);
     body.push(0x04);
@@ -767,8 +785,10 @@ impl ConfigRecord {
         if buf.len() < CFG_SIZE {
             return None;
         }
+        let (ld_base, lh_base, lc_base) = led_section_offsets(buf.len());
         let gamepad_mode = u16::from_le_bytes([buf[16], buf[17]]);
-        let cur_slot = u16::from_le_bytes([buf[18], buf[19]]).min(2);
+        let raw_slot = u16::from_le_bytes([buf[18], buf[19]]);
+        let cur_slot = if raw_slot <= 2 { raw_slot } else { 0 };
 
         let slots = std::array::from_fn(|s| {
             let enabled = read_u32_le(buf, 4 * s) == FLAG_ENABLED;
@@ -863,20 +883,37 @@ impl ConfigRecord {
             let sixaxis_dead_comp = if buf[gyo + 10] == 0xFF { 20 } else { buf[gyo + 10].min(100) };
             let sixaxis_mapping_type = if buf[gyo + 11] == 0xFF { 0 } else { buf[gyo + 11] };
 
-            let ldo = 1208 + 12 * s;
-            let led_dynamic_color = read_u32_le(buf, ldo + 4) & 0x00FF_FFFF;
-            let led_dynamic_bg = read_u32_le(buf, ldo + 8) & 0x00FF_FFFF;
+            let ldo = ld_base + 12 * s;
+            let (led_dynamic_color, led_dynamic_bg) = if read_u32_le(buf, ldo) == FLAG_ENABLED {
+                (
+                    read_u32_le(buf, ldo + 4) & 0x00FF_FFFF,
+                    read_u32_le(buf, ldo + 8) & 0x00FF_FFFF,
+                )
+            } else {
+                (0x0000_B4FF, 0x00FF_0088)
+            };
 
-            let lho = 1244 + 16 * s;
-            let led_hotwheel_color = read_u32_le(buf, lho + 4) & 0x00FF_FFFF;
-            let led_hotwheel_bg = read_u32_le(buf, lho + 8) & 0x00FF_FFFF;
-            let led_hotwheel_speed = buf[lho + 12].clamp(1, 15);
+            let lho = lh_base + 16 * s;
+            let (led_hotwheel_color, led_hotwheel_bg, led_hotwheel_speed) =
+                if read_u32_le(buf, lho) == FLAG_ENABLED {
+                    (
+                        read_u32_le(buf, lho + 4) & 0x00FF_FFFF,
+                        read_u32_le(buf, lho + 8) & 0x00FF_FFFF,
+                        buf[lho + 12].clamp(1, 15),
+                    )
+                } else {
+                    (0x0000_C8FF, 0x0010_2040, 8)
+                };
 
-            let lco = 1292 + 100 * s;
-            let led_custom = std::array::from_fn(|i| {
-                let c = read_u32_le(buf, lco + 4 + 4 * i);
-                if c == u32::MAX { 0x0000_B4FF } else { c & 0x00FF_FFFF }
-            });
+            let lco = lc_base + 100 * s;
+            let led_custom = if read_u32_le(buf, lco) == FLAG_ENABLED {
+                std::array::from_fn(|i| {
+                    let c = read_u32_le(buf, lco + 4 + 4 * i);
+                    if c == u32::MAX { 0x0000_B4FF } else { c & 0x00FF_FFFF }
+                })
+            } else {
+                [0x0000_B4FF; 24]
+            };
 
             ProfileSlot {
                 enabled,
@@ -918,11 +955,20 @@ impl ConfigRecord {
         })
     }
 
-    pub fn encode(&self, base: Option<&[u8]>) -> [u8; CFG_SIZE] {
-        let mut buf = [0u8; CFG_SIZE];
+    pub fn encode(&self, base: Option<&[u8]>) -> Vec<u8> {
+        let size = base.map(|b| b.len()).unwrap_or(CFG_SIZE).max(CFG_SIZE);
+        self.encode_with_size(base, size)
+    }
+
+    pub fn encode_with_size(&self, base: Option<&[u8]>, size: usize) -> Vec<u8> {
+        let cfg_size = size.max(CFG_SIZE);
+        let (ld_base, lh_base, lc_base) = led_section_offsets(cfg_size);
+        let mut buf = vec![0xFFu8; cfg_size];
         if let Some(b) = base {
-            let n = b.len().min(CFG_SIZE);
+            let n = b.len().min(cfg_size);
             buf[..n].copy_from_slice(&b[..n]);
+        } else {
+            buf.fill(0);
         }
 
         buf[16..18].copy_from_slice(&self.gamepad_mode.to_le_bytes());
@@ -991,18 +1037,18 @@ impl ConfigRecord {
             buf[gyo + 10] = slot.sixaxis_dead_comp;
             buf[gyo + 11] = slot.sixaxis_mapping_type;
 
-            let ldo = 1208 + 12 * s;
+            let ldo = ld_base + 12 * s;
             write_u32_le(&mut buf, ldo, FLAG_ENABLED);
             write_u32_le(&mut buf, ldo + 4, slot.led_dynamic_color);
             write_u32_le(&mut buf, ldo + 8, slot.led_dynamic_bg);
 
-            let lho = 1244 + 16 * s;
+            let lho = lh_base + 16 * s;
             write_u32_le(&mut buf, lho, FLAG_ENABLED);
             write_u32_le(&mut buf, lho + 4, slot.led_hotwheel_color);
             write_u32_le(&mut buf, lho + 8, slot.led_hotwheel_bg);
             buf[lho + 12] = slot.led_hotwheel_speed;
 
-            let lco = 1292 + 100 * s;
+            let lco = lc_base + 100 * s;
             write_u32_le(&mut buf, lco, FLAG_ENABLED);
             for (i, &c) in slot.led_custom.iter().enumerate() {
                 write_u32_le(&mut buf, lco + 4 + 4 * i, c);
@@ -1057,15 +1103,104 @@ mod tests {
     }
 
     #[test]
+    fn test_u2_bt_2768_roundtrip() {
+        let mut cfg = ConfigRecord::default();
+        cfg.slots[0].led_dynamic_color = 0x00FF_0000;
+        cfg.slots[0].led_dynamic_bg = 0x0000_00FF;
+        cfg.slots[0].led_hotwheel_color = 0x0000_FF00;
+        cfg.slots[0].led_hotwheel_bg = 0x0000_00FF;
+        cfg.slots[0].led_hotwheel_speed = 5;
+        cfg.slots[0].led_custom[0] = 0x00FF_0000;
+        cfg.slots[0].led_custom[12] = 0x0000_00FF;
+
+        let raw = cfg.encode_with_size(None, CFG_SIZE_U2_BT);
+        assert_eq!(raw.len(), CFG_SIZE_U2_BT);
+        assert_eq!(read_u32_le(&raw, 2384), FLAG_ENABLED);
+        assert_eq!(read_u32_le(&raw, 2388), 0x00FF_0000);
+        assert_eq!(read_u32_le(&raw, 2420), FLAG_ENABLED);
+        assert_eq!(read_u32_le(&raw, 2424), 0x0000_FF00);
+        assert_eq!(raw[2432], 5);
+        assert_eq!(read_u32_le(&raw, 2468), FLAG_ENABLED);
+        assert_eq!(read_u32_le(&raw, 2472), 0x00FF_0000);
+
+        let decoded = ConfigRecord::decode(&raw).expect("2768 decode should succeed");
+        assert_eq!(decoded.slots[0].led_dynamic_color, 0x00FF_0000);
+        assert_eq!(decoded.slots[0].led_dynamic_bg, 0x0000_00FF);
+        assert_eq!(decoded.slots[0].led_hotwheel_color, 0x0000_FF00);
+        assert_eq!(decoded.slots[0].led_hotwheel_bg, 0x0000_00FF);
+        assert_eq!(decoded.slots[0].led_hotwheel_speed, 5);
+        assert_eq!(decoded.slots[0].led_custom[0], 0x00FF_0000);
+        assert_eq!(decoded.slots[0].led_custom[12], 0x0000_00FF);
+    }
+
+    #[test]
     fn test_erased_flash_triggers_do_not_overflow() {
-        let buf = [0xFFu8; CFG_SIZE];
+        let mut buf = [0xFFu8; CFG_SIZE];
+        buf[18..20].copy_from_slice(&6u16.to_le_bytes()); // out-of-range cur_slot
         let decoded = ConfigRecord::decode(&buf).expect("erased flash should decode safely");
+        assert_eq!(decoded.cur_slot, 0);
         for s in 0..3 {
             assert_eq!(decoded.slots[s].lt_start, 0);
             assert_eq!(decoded.slots[s].lt_end, 255);
             assert_eq!(decoded.slots[s].rt_start, 0);
             assert_eq!(decoded.slots[s].rt_end, 255);
+            assert_eq!(decoded.slots[s].led_dynamic_color, 0x0000_B4FF);
+            assert_eq!(decoded.slots[s].led_hotwheel_speed, 8);
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn test_live_hardware_rgb_roundtrip() {
+        let mut conn = crate::device::ControllerConnection::auto_connect()
+            .expect("controller should be connected");
+        assert!(conn.info.can_write_config, "config channel required");
+        let raw = conn.read_config().expect("read_config failed");
+        let _cfg = ConfigRecord::decode(&raw).expect("decode failed");
+
+        let custom = [0x005A_C8FA; 24];
+        conn.apply_led_config(
+            0,
+            LedTheme::Dynamic,
+            0x00EF_4444,
+            0x003B_82F6,
+            0x005A_C8FA,
+            0x00A8_55F7,
+            8,
+            &custom,
+        )
+        .expect("apply Dynamic failed");
+        assert_eq!(conn.get_led_theme(), Some(LedTheme::Dynamic));
+
+        let rb = conn.read_config().expect("readback failed");
+        let dec = ConfigRecord::decode(&rb).expect("decode readback failed");
+        assert_eq!(dec.cur_slot, 0);
+        assert!(dec.slots[0].enabled);
+        assert_eq!(dec.slots[0].led_dynamic_color, 0x00EF_4444);
+        assert_eq!(dec.slots[0].led_dynamic_bg, 0x003B_82F6);
+
+        let stored_crc = u32::from_le_bytes([rb[12], rb[13], rb[14], rb[15]]);
+        let calc_crc = crc16_modbus(&rb[16..]) as u32;
+        assert_eq!(stored_crc, calc_crc, "CRC mismatch on controller flash");
+
+        conn.apply_led_config(
+            0,
+            LedTheme::Hotwheel,
+            0x00EF_4444,
+            0x003B_82F6,
+            0x005A_C8FA,
+            0x00A8_55F7,
+            8,
+            &custom,
+        )
+        .expect("apply Hotwheel failed");
+        assert_eq!(conn.get_led_theme(), Some(LedTheme::Hotwheel));
+
+        let rb2 = conn.read_config().expect("readback2 failed");
+        let dec2 = ConfigRecord::decode(&rb2).expect("decode readback2 failed");
+        assert_eq!(dec2.slots[0].led_hotwheel_color, 0x005A_C8FA);
+        assert_eq!(dec2.slots[0].led_hotwheel_bg, 0x00A8_55F7);
+        assert_eq!(dec2.slots[0].led_hotwheel_speed, 8);
     }
 
     #[test]
