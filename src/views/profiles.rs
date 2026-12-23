@@ -2,12 +2,13 @@ use crate::app::{profiles_dir, UltimateApp};
 use crate::model::*;
 use crate::presets::{library_dir, BUILTIN_PRESETS};
 use crate::protocol::ProfileSlot;
-use crate::views::micro_header;
+use crate::views::{hud_divider, hud_panel, hud_panel_styled, micro_header, slot_glow_hex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElement {
     let cur = app.config.cur_slot as usize;
+    let glow_hex = slot_glow_hex(app.current_slot());
 
     div()
         .flex()
@@ -43,35 +44,32 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                         .count();
                     let other_slots: Vec<usize> = (0..3usize).filter(|&o| o != idx).collect();
 
-                    div()
-                        .id(("profile-card", idx))
-                        .flex_1()
-                        .p(px(14.0))
-                        .rounded(px(4.0))
-                        .bg(if is_active { bg_card_hover() } else { bg_card() })
-                        .border_1()
-                        .border_color(if is_active {
-                            accent_blue()
-                        } else {
-                            border_subtle()
-                        })
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(accent_blue()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_profile(idx, cx);
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .justify_between()
-                                .items_center()
-                                .pb(px(6.0))
-                                .border_b_1()
-                                .border_color(border_subtle())
+                    let card_glow = slot_glow_hex(slot);
+                    if is_active {
+                        hud_panel_styled(accent_blue(), card_glow, 200)
+                    } else {
+                        hud_panel(card_glow)
+                    }
+                    .id(("profile-card", idx))
+                    .flex_1()
+                    .p(px(14.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(accent_blue()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_profile(idx, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .items_center()
+                            .pb(px(6.0))
+                            .border_b_1()
+                            .border_color(hud_divider(card_glow))
                                 .child(
                                     div()
                                         .px(px(7.0))
@@ -217,7 +215,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .gap(px(5.0))
                                 .pt(px(8.0))
                                 .border_t_1()
-                                .border_color(border_subtle())
+                                .border_color(hud_divider(card_glow))
                                 .child(
                                     div()
                                         .id(("profile-toggle", idx))
@@ -381,13 +379,9 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 .w_full()
                 // Built-in Presets panel
                 .child(
-                    div()
+                    hud_panel(glow_hex)
                         .flex_1()
                         .p(px(12.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(border_subtle())
                         .flex()
                         .flex_col()
                         .gap(px(8.0))
@@ -399,7 +393,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .items_center()
                                 .pb(px(6.0))
                                 .border_b_1()
-                                .border_color(border_subtle())
+                                .border_color(hud_divider(glow_hex))
                                 .child(micro_header("BUILT-IN PRESETS"))
                                 .child(
                                     div()
@@ -465,13 +459,9 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 )
                 // Unlimited Local Profile Library panel
                 .child(
-                    div()
+                    hud_panel(glow_hex)
                         .flex_1()
                         .p(px(12.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(border_subtle())
                         .flex()
                         .flex_col()
                         .gap(px(8.0))
@@ -483,7 +473,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .items_center()
                                 .pb(px(6.0))
                                 .border_b_1()
-                                .border_color(border_subtle())
+                                .border_color(hud_divider(glow_hex))
                                 .child(micro_header("LOCAL PROFILE LIBRARY"))
                                 .child(
                                     div()
@@ -597,12 +587,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         )
         // Hardware mode & JSON path summary bar
         .child(
-            div()
+            hud_panel(glow_hex)
                 .p(px(14.0))
-                .rounded(px(4.0))
-                .bg(bg_card())
-                .border_1()
-                .border_color(border_subtle())
                 .flex()
                 .flex_row()
                 .justify_between()

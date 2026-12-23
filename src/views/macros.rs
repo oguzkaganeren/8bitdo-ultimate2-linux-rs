@@ -1,7 +1,7 @@
 use crate::app::UltimateApp;
 use crate::model::*;
 use crate::protocol::{format_keycode, MacroRecord, MacroStep, COMBO_BITS};
-use crate::views::micro_header;
+use crate::views::{hud_divider, hud_panel, hud_panel_styled, micro_header, slot_glow_hex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -181,6 +181,7 @@ fn step_badge(num: &'static str, title: &'static str) -> impl IntoElement {
 
 pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElement {
     let slot = app.current_slot();
+    let glow_hex = slot_glow_hex(slot);
     let sel_macro = app.selected_macro.min(3);
     let mac = &slot.macros[sel_macro];
     let uniform = mac.uniform_interval;
@@ -269,12 +270,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 .gap(px(10.0))
                 // Slots card
                 .child(
-                    div()
+                    hud_panel(glow_hex)
                         .p(px(12.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(border_subtle())
                         .flex()
                         .flex_col()
                         .gap(px(6.0))
@@ -282,7 +279,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                             div()
                                 .pb(px(6.0))
                                 .border_b_1()
-                                .border_color(border_subtle())
+                                .border_color(hud_divider(glow_hex))
                                 .flex()
                                 .flex_row()
                                 .justify_between()
@@ -412,12 +409,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 )
                 // Quick-start guide card
                 .child(
-                    div()
+                    hud_panel(glow_hex)
                         .p(px(12.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(border_subtle())
                         .flex()
                         .flex_col()
                         .gap(px(8.0))
@@ -469,12 +462,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 .gap(px(10.0))
                 // Header + Plain-English Status Summary
                 .child(
-                    div()
+                    hud_panel(glow_hex)
                         .p(px(14.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(border_subtle())
                         .flex()
                         .flex_col()
                         .gap(px(10.0))
@@ -628,12 +617,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 )
                 // STEP 1: Trigger Button & Playback Settings
                 .child(
-                    div()
+                    hud_panel(glow_hex)
                         .p(px(14.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(border_subtle())
                         .flex()
                         .flex_col()
                         .gap(px(12.0))
@@ -704,7 +689,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                             div()
                                 .pt(px(8.0))
                                 .border_t_1()
-                                .border_color(border_subtle())
+                                .border_color(hud_divider(glow_hex))
                                 .flex()
                                 .flex_row()
                                 .gap(px(16.0))
@@ -1160,19 +1145,15 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 )
                 // STEP 2: Sequence Timeline + Live Record
                 .child(
-                    div()
-                        .p(px(14.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(if recording {
-                            accent_red()
-                        } else {
-                            border_subtle()
-                        })
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
+                    if recording {
+                        hud_panel_styled(accent_red(), 0xef4444, 180)
+                    } else {
+                        hud_panel(glow_hex)
+                    }
+                    .p(px(14.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
                         .child(
                             div()
                                 .flex()
@@ -1842,12 +1823,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 )
                 // STEP 3: Grouped Button Palette + Pause
                 .child(
-                    div()
+                    hud_panel(glow_hex)
                         .p(px(14.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(border_subtle())
                         .flex()
                         .flex_col()
                         .gap(px(10.0))

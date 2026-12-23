@@ -4,7 +4,7 @@ use crate::model::*;
 use crate::protocol::{
     format_keycode, short_keycode_label, COMBO_BITS, KEYCODE_TABLE, PHYSICAL_BUTTONS,
 };
-use crate::views::micro_header;
+use crate::views::{hud_panel, micro_header, slot_glow_hex};
 use gpui_kit::*;
 
 const STAGE_W: f32 = 900.0;
@@ -701,11 +701,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
     };
     let live = app.live_state.clone().unwrap_or_default();
     let ring_color = slot.led_dynamic_color;
-    let glow_hex = if (ring_color & 0x00FF_FFFF) == 0 {
-        0x5ac8fa
-    } else {
-        ring_color & 0x00FF_FFFF
-    };
+    let glow_hex = slot_glow_hex(slot);
     let glow_phase = app.glow_phase;
     let is_xinput = matches!(
         app.device_info.transport,
@@ -1685,14 +1681,10 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
 
     if side == ControllerSide::Back && is_xinput {
         root = root.child(
-            div()
+            hud_panel(glow_hex)
                 .w_full()
                 .px(px(12.0))
                 .py(px(6.0))
-                .rounded(px(3.0))
-                .bg(bg_card())
-                .border_1()
-                .border_color(border_subtle())
                 .text_size(px(11.0))
                 .font_family(mono_font())
                 .text_color(text_secondary())

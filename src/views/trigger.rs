@@ -1,7 +1,7 @@
 use crate::app::UltimateApp;
 use crate::model::*;
 use crate::protocol::{FEAT_SWAP_TRIGGERS, FEAT_TRIGGER_RUMBLE};
-use crate::views::{micro_header, slider_bar, toggle_row};
+use crate::views::{hud_divider, hud_panel, micro_header, slider_bar, slot_glow_hex, toggle_row};
 use gpui_kit::*;
 
 pub fn compute_trigger_bar_ratios(start: u8, end: u8) -> (f32, f32) {
@@ -105,6 +105,7 @@ fn vertical_travel_bar(
 
 pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElement {
     let slot = app.current_slot();
+    let glow_hex = slot_glow_hex(slot);
     let lt_s = slot.lt_start_pct();
     let lt_e = slot.lt_end_pct();
     let rt_s = slot.rt_start_pct();
@@ -130,13 +131,9 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 .gap(px(12.0))
                 // Left Trigger Card
                 .child(
-                    div()
+                    hud_panel(glow_hex)
                         .flex_1()
                         .p(px(14.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(border_subtle())
                         .flex()
                         .flex_col()
                         .gap(px(12.0))
@@ -148,7 +145,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .items_center()
                                 .pb(px(6.0))
                                 .border_b_1()
-                                .border_color(border_subtle())
+                                .border_color(hud_divider(glow_hex))
                                 .child(micro_header(if swap {
                                     "LEFT HALL TRIGGER (SWAPPED -> RT)"
                                 } else {
@@ -273,13 +270,9 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 )
                 // Right Trigger Card
                 .child(
-                    div()
+                    hud_panel(glow_hex)
                         .flex_1()
                         .p(px(14.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(border_subtle())
                         .flex()
                         .flex_col()
                         .gap(px(12.0))
@@ -291,7 +284,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .items_center()
                                 .pb(px(6.0))
                                 .border_b_1()
-                                .border_color(border_subtle())
+                                .border_color(hud_divider(glow_hex))
                                 .child(micro_header(if swap {
                                     "RIGHT HALL TRIGGER (SWAPPED -> LT)"
                                 } else {
@@ -417,12 +410,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         )
         // Trigger Options Bento Panel
         .child(
-            div()
+            hud_panel(glow_hex)
                 .p(px(14.0))
-                .rounded(px(4.0))
-                .bg(bg_card())
-                .border_1()
-                .border_color(border_subtle())
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
@@ -430,7 +419,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     div()
                         .pb(px(6.0))
                         .border_b_1()
-                        .border_color(border_subtle())
+                        .border_color(hud_divider(glow_hex))
                         .child(micro_header("TRIGGER HARDWARE OPTIONS")),
                 )
                 .child(

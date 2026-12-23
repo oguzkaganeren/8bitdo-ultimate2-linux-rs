@@ -9,9 +9,100 @@ pub mod trigger;
 pub mod vibration;
 
 use crate::model::*;
+use crate::protocol::ProfileSlot;
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
+
+/// Resolves the active neon glow color hex for a profile slot, defaulting to Ice Blue (`#5AC8FA`).
+pub fn slot_glow_hex(slot: &ProfileSlot) -> u32 {
+    let c = slot.led_dynamic_color & 0x00FF_FFFF;
+    if c == 0 {
+        0x5ac8fa
+    } else {
+        c
+    }
+}
+
+/// Subtle tinted divider line color matching the Map HUD panel aesthetic.
+pub fn hud_divider(glow_hex: u32) -> Rgba {
+    rgba_with_alpha(glow_hex, 42)
+}
+
+/// Elevated gaming HUD panel with dark vertical gradient, glowing 1px border,
+/// top luminous hairline accent bar, and subtle tactical corner brackets.
+pub fn hud_panel(glow_hex: u32) -> Div {
+    hud_panel_styled(rgba_with_alpha(glow_hex, 52), glow_hex, 140)
+}
+
+/// Variant of `hud_panel` with a custom border color and top accent highlight
+/// (e.g. active profile slot or live macro recording state).
+pub fn hud_panel_styled(
+    border_col: Rgba,
+    top_accent_hex: u32,
+    top_peak_alpha: u8,
+) -> Div {
+    let bracket_color = rgba_with_alpha(top_accent_hex, 48);
+    div()
+        .relative()
+        .overflow_hidden()
+        .rounded(px(4.0))
+        .bg(linear_gradient(
+            180.0,
+            linear_color_stop(rgba(0x10192be0), 0.0),
+            linear_color_stop(rgba(0x0a101ce0), 1.0),
+        ))
+        .border_1()
+        .border_color(border_col)
+        // Subtle tactical HUD corner brackets
+        .child(
+            canvas(
+                move |_bounds, _, _| (),
+                move |bounds, (), window, _| {
+                    let ox = f32::from(bounds.origin.x);
+                    let oy = f32::from(bounds.origin.y);
+                    let w = f32::from(bounds.size.width);
+                    let h = f32::from(bounds.size.height);
+                    if w < 24.0 || h < 24.0 {
+                        return;
+                    }
+                    let inset = 3.5f32;
+                    let b_len = 9.0f32.min(h * 0.25);
+                    for &(cx_b, cy_b, dx, dy) in &[
+                        (inset, inset, 1.0, 1.0),
+                        (w - inset, inset, -1.0, 1.0),
+                        (inset, h - inset, 1.0, -1.0),
+                        (w - inset, h - inset, -1.0, -1.0),
+                    ] {
+                        let mut pb = PathBuilder::stroke(px(1.0));
+                        pb.move_to(point(px(ox + cx_b + dx * b_len), px(oy + cy_b)));
+                        pb.line_to(point(px(ox + cx_b), px(oy + cy_b)));
+                        pb.line_to(point(px(ox + cx_b), px(oy + cy_b + dy * b_len)));
+                        if let Ok(path) = pb.build() {
+                            window.paint_path(path, bracket_color);
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
+        )
+        // Top glowing hairline accent bar
+        .child(
+            div()
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .w_full()
+                .h(px(1.5))
+                .bg(linear_gradient(
+                    90.0,
+                    linear_color_stop(rgba_with_alpha(top_accent_hex, 12), 0.0),
+                    linear_color_stop(rgba_with_alpha(top_accent_hex, top_peak_alpha), 0.5),
+                )),
+        )
+}
 
 /// ALL-CAPS micro-header (`10px`, `#64748B`, monospace).
 pub fn micro_header(label: impl Into<SharedString>) -> impl IntoElement {

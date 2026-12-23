@@ -1,7 +1,9 @@
 use crate::app::UltimateApp;
 use crate::model::*;
 use crate::protocol::LedTheme;
-use crate::views::{micro_header, slider_bar, slider_bar_scrub};
+use crate::views::{
+    hud_divider, hud_panel, micro_header, slider_bar, slider_bar_scrub, slot_glow_hex,
+};
 use gpui_kit::*;
 
 fn rainbow_24() -> [u32; 24] {
@@ -86,6 +88,7 @@ fn apply_color_change(this: &mut UltimateApp, col: u32, cx: &mut Context<Ultimat
 
 pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElement {
     let slot = app.current_slot();
+    let glow_hex = slot_glow_hex(slot);
     let theme = app.config.active_theme;
     let rgb_tab = app.rgb_tab;
     let speed = slot.led_hotwheel_speed as u32;
@@ -117,13 +120,9 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         .items_start()
         // Left control panel
         .child(
-            div()
+            hud_panel(glow_hex)
                 .w(px(330.0))
                 .p(px(14.0))
-                .rounded(px(4.0))
-                .bg(bg_card())
-                .border_1()
-                .border_color(border_subtle())
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
@@ -500,13 +499,9 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         )
         // Right panel: Fire Ring Live Preview & Interactive 24-LED Zone Painter
         .child(
-            div()
+            hud_panel(glow_hex)
                 .flex_1()
                 .p(px(16.0))
-                .rounded(px(4.0))
-                .bg(bg_card())
-                .border_1()
-                .border_color(border_subtle())
                 .flex()
                 .flex_col()
                 .items_center()
@@ -520,7 +515,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                         .items_center()
                         .pb(px(6.0))
                         .border_b_1()
-                        .border_color(border_subtle())
+                        .border_color(hud_divider(glow_hex))
                         .child(micro_header("FIRE RING TELEMETRY PREVIEW"))
                         .child(
                             div()

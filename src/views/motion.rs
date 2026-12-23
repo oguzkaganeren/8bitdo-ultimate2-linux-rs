@@ -1,6 +1,6 @@
 use crate::app::UltimateApp;
 use crate::model::*;
-use crate::views::{micro_header, slider_bar};
+use crate::views::{hud_divider, hud_panel, micro_header, slider_bar, slot_glow_hex};
 use gpui_kit::*;
 
 fn sparkline_panel(
@@ -8,16 +8,13 @@ fn sparkline_panel(
     scale_label: &'static str,
     samples: Vec<[f32; 3]>,
     max_abs: f32,
+    glow_hex: u32,
 ) -> impl IntoElement {
     let latest = samples.last().copied().unwrap_or([0.0, 0.0, 0.0]);
 
-    div()
+    hud_panel(glow_hex)
         .flex_1()
         .p(px(12.0))
-        .rounded(px(4.0))
-        .bg(bg_card())
-        .border_1()
-        .border_color(border_subtle())
         .flex()
         .flex_col()
         .gap(px(8.0))
@@ -111,7 +108,7 @@ fn sparkline_panel(
         )
 }
 
-fn tilt_horizon_panel(latest_accel: [f32; 3]) -> impl IntoElement {
+fn tilt_horizon_panel(latest_accel: [f32; 3], glow_hex: u32) -> impl IntoElement {
     let ax = latest_accel[0];
     let ay = latest_accel[1];
     let az = latest_accel[2];
@@ -120,13 +117,9 @@ fn tilt_horizon_panel(latest_accel: [f32; 3]) -> impl IntoElement {
     let roll_deg = roll_rad.to_degrees().clamp(-90.0, 90.0);
     let pitch_deg = pitch_rad.to_degrees().clamp(-90.0, 90.0);
 
-    div()
+    hud_panel(glow_hex)
         .w(px(164.0))
         .p(px(12.0))
-        .rounded(px(4.0))
-        .bg(bg_card())
-        .border_1()
-        .border_color(border_subtle())
         .flex()
         .flex_col()
         .gap(px(8.0))
@@ -213,6 +206,7 @@ fn tilt_horizon_panel(latest_accel: [f32; 3]) -> impl IntoElement {
 
 pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElement {
     let slot = app.current_slot();
+    let glow_hex = slot_glow_hex(slot);
     let sens = slot.sixaxis_sensitivity as u32;
     let dead = slot.sixaxis_dead_comp as u32;
     let key = slot.sixaxis_key;
@@ -239,13 +233,9 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         .mx_auto()
         // Honest IMU telemetry source banner + optional stick-derived graph preview toggle
         .child(
-            div()
+            hud_panel(glow_hex)
                 .px(px(12.0))
                 .py(px(8.0))
-                .rounded(px(4.0))
-                .bg(bg_card())
-                .border_1()
-                .border_color(border_subtle())
                 .flex()
                 .flex_row()
                 .justify_between()
@@ -312,15 +302,23 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 .flex()
                 .flex_row()
                 .gap(px(12.0))
-                .child(sparkline_panel("GYROSCOPE (DEG/S)", "+/-250", gyro_samples, 250.0))
+                .child(sparkline_panel(
+                    "GYROSCOPE (DEG/S)",
+                    "+/-250",
+                    gyro_samples,
+                    250.0,
+                    glow_hex,
+                ))
                 .child(sparkline_panel(
                     "ACCELEROMETER (G)",
                     "+/-2.0G",
                     accel_samples.clone(),
                     2.0,
+                    glow_hex,
                 ))
                 .child(tilt_horizon_panel(
                     accel_samples.last().copied().unwrap_or([0.0, 0.0, 1.0]),
+                    glow_hex,
                 )),
         )
         // Configuration Bento Row
@@ -331,13 +329,9 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 .gap(px(12.0))
                 // Left: Tuning & Modes
                 .child(
-                    div()
+                    hud_panel(glow_hex)
                         .flex_1()
                         .p(px(14.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(border_subtle())
                         .flex()
                         .flex_col()
                         .gap(px(12.0))
@@ -345,7 +339,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                             div()
                                 .pb(px(6.0))
                                 .border_b_1()
-                                .border_color(border_subtle())
+                                .border_color(hud_divider(glow_hex))
                                 .child(micro_header("6-AXIS RESPONSE & ROUTING")),
                         )
                         .child(slider_bar(
@@ -494,13 +488,9 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 )
                 // Right: Activation Key keycap matrix
                 .child(
-                    div()
+                    hud_panel(glow_hex)
                         .flex_1()
                         .p(px(14.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(border_subtle())
                         .flex()
                         .flex_col()
                         .gap(px(10.0))
@@ -508,7 +498,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                             div()
                                 .pb(px(6.0))
                                 .border_b_1()
-                                .border_color(border_subtle())
+                                .border_color(hud_divider(glow_hex))
                                 .child(micro_header("ACTIVATION KEY")),
                         )
                         .child(

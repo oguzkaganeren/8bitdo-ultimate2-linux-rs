@@ -1,6 +1,6 @@
 use crate::app::UltimateApp;
 use crate::model::*;
-use crate::views::micro_header;
+use crate::views::{hud_divider, hud_panel, micro_header, slot_glow_hex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -33,6 +33,7 @@ fn kv_row(label: &'static str, value: impl Into<SharedString>, highlight: bool) 
 
 pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElement {
     let info = &app.device_info;
+    let glow_hex = slot_glow_hex(app.current_slot());
     let bat_text = info
         .battery
         .map(|b| format!("{b}%"))
@@ -79,13 +80,9 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 .gap(px(12.0))
                 // Left: Right-aligned key-value hardware metadata table
                 .child(
-                    div()
+                    hud_panel(glow_hex)
                         .flex_1()
                         .p(px(14.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(border_subtle())
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
@@ -97,7 +94,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .items_center()
                                 .pb(px(8.0))
                                 .border_b_1()
-                                .border_color(border_subtle())
+                                .border_color(hud_divider(glow_hex))
                                 .child(micro_header("DEVICE METADATA"))
                                 .child(
                                     div()
@@ -149,12 +146,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                         .flex_col()
                         .gap(px(12.0))
                         .child(
-                            div()
+                            hud_panel(glow_hex)
                                 .p(px(14.0))
-                                .rounded(px(4.0))
-                                .bg(bg_card())
-                                .border_1()
-                                .border_color(border_subtle())
                                 .flex()
                                 .flex_col()
                                 .gap(px(8.0))
@@ -162,7 +155,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                     div()
                                         .pb(px(6.0))
                                         .border_b_1()
-                                        .border_color(border_subtle())
+                                        .border_color(hud_divider(glow_hex))
                                         .child(micro_header("LIVE POLLING RATE")),
                                 )
                                 .child(
@@ -177,13 +170,9 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .child(kv_row("Jitter (p99-med)", jitter_ms, false)),
                         )
                         .child(
-                            div()
+                            hud_panel(glow_hex)
                                 .flex_1()
                                 .p(px(14.0))
-                                .rounded(px(4.0))
-                                .bg(bg_card())
-                                .border_1()
-                                .border_color(border_subtle())
                                 .flex()
                                 .flex_col()
                                 .gap(px(8.0))
@@ -191,7 +180,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                     div()
                                         .pb(px(6.0))
                                         .border_b_1()
-                                        .border_color(border_subtle())
+                                        .border_color(hud_divider(glow_hex))
                                         .child(micro_header("LIVE INPUT MONITOR")),
                                 )
                                 .child(
@@ -218,12 +207,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         )
         // Discovered 8BitDo Controllers Selector
         .child(
-            div()
+            hud_panel(glow_hex)
                 .p(px(14.0))
-                .rounded(px(4.0))
-                .bg(bg_card())
-                .border_1()
-                .border_color(border_subtle())
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
@@ -231,7 +216,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     div()
                         .pb(px(6.0))
                         .border_b_1()
-                        .border_color(border_subtle())
+                        .border_color(hud_divider(glow_hex))
                         .flex()
                         .flex_row()
                         .justify_between()

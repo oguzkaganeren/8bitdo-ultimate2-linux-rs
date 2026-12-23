@@ -4,7 +4,7 @@ use crate::protocol::{
     FEAT_INVERT_LS_X, FEAT_INVERT_LS_Y, FEAT_INVERT_RS_X, FEAT_INVERT_RS_Y, FEAT_SWAP_LS_DPAD,
     FEAT_SWAP_STICKS,
 };
-use crate::views::{micro_header, slider_bar, toggle_row};
+use crate::views::{hud_divider, hud_panel, micro_header, slider_bar, slot_glow_hex, toggle_row};
 use gpui_kit::*;
 
 /// Applies radial inner deadzone (`start` 0..128) and outer range (`end` 0..128) to normalized stick coords.
@@ -20,6 +20,7 @@ pub fn apply_stick_deadzone(norm_x: f32, norm_y: f32, start: u8, end: u8) -> (f3
     ((norm_x * factor).clamp(-1.0, 1.0), (norm_y * factor).clamp(-1.0, 1.0))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stick_radar(
     label: &'static str,
     start: u8,
@@ -28,6 +29,7 @@ fn stick_radar(
     raw_y: u8,
     trail: Vec<(f32, f32)>,
     circ_err: Option<f32>,
+    glow_hex: u32,
 ) -> impl IntoElement {
     let outer_size = 172.0f32;
     let end_px = outer_size * (end as f32 / 128.0).clamp(0.15, 1.0);
@@ -62,7 +64,7 @@ fn stick_radar(
                 .items_center()
                 .pb(px(6.0))
                 .border_b_1()
-                .border_color(border_subtle())
+                .border_color(hud_divider(glow_hex))
                 .child(micro_header(label))
                 .child(
                     div()
@@ -278,6 +280,7 @@ fn stick_radar(
 
 pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElement {
     let slot = app.current_slot();
+    let glow_hex = slot_glow_hex(slot);
     let ls_start = slot.ls_start;
     let ls_end = slot.ls_end;
     let rs_start = slot.rs_start;
@@ -303,13 +306,9 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         .mx_auto()
         // Quick Presets & Circularity Reset Bar
         .child(
-            div()
+            hud_panel(glow_hex)
                 .px(px(12.0))
                 .py(px(8.0))
-                .rounded(px(4.0))
-                .bg(bg_card())
-                .border_1()
-                .border_color(border_subtle())
                 .flex()
                 .flex_row()
                 .justify_between()
@@ -386,13 +385,9 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 .gap(px(12.0))
                 // Left TMR stick bento card
                 .child(
-                    div()
+                    hud_panel(glow_hex)
                         .flex_1()
                         .p(px(14.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(border_subtle())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -405,6 +400,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                             live.ly,
                             ls_trail,
                             ls_circ,
+                            glow_hex,
                         ))
                         .child(slider_bar(
                             "ls-dead",
@@ -466,13 +462,9 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 )
                 // Right TMR stick bento card
                 .child(
-                    div()
+                    hud_panel(glow_hex)
                         .flex_1()
                         .p(px(14.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(border_subtle())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -485,6 +477,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                             live.ry,
                             rs_trail,
                             rs_circ,
+                            glow_hex,
                         ))
                         .child(slider_bar(
                             "rs-dead",
@@ -547,12 +540,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         )
         // Axis options bento card
         .child(
-            div()
+            hud_panel(glow_hex)
                 .p(px(14.0))
-                .rounded(px(4.0))
-                .bg(bg_card())
-                .border_1()
-                .border_color(border_subtle())
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
@@ -560,7 +549,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     div()
                         .pb(px(6.0))
                         .border_b_1()
-                        .border_color(border_subtle())
+                        .border_color(hud_divider(glow_hex))
                         .child(micro_header("AXIS INVERSION & ROUTING")),
                 )
                 .child(

@@ -1,9 +1,14 @@
 use crate::app::UltimateApp;
 use crate::model::*;
-use crate::views::{micro_header, slider_bar};
+use crate::views::{hud_divider, hud_panel, micro_header, slider_bar, slot_glow_hex};
 use gpui_kit::*;
 
-fn motor_gauge(pct: u32, title: &'static str, subtitle: &'static str) -> impl IntoElement {
+fn motor_gauge(
+    pct: u32,
+    title: &'static str,
+    subtitle: &'static str,
+    glow_hex: u32,
+) -> impl IntoElement {
     let ring_alpha = if pct == 0 {
         0x18u32
     } else {
@@ -27,7 +32,7 @@ fn motor_gauge(pct: u32, title: &'static str, subtitle: &'static str) -> impl In
                 .items_center()
                 .pb(px(6.0))
                 .border_b_1()
-                .border_color(border_subtle())
+                .border_color(hud_divider(glow_hex))
                 .child(micro_header(title))
                 .child(
                     div()
@@ -82,6 +87,7 @@ fn motor_gauge(pct: u32, title: &'static str, subtitle: &'static str) -> impl In
 
 pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElement {
     let slot = app.current_slot();
+    let glow_hex = slot_glow_hex(slot);
     let left_pct = (slot.rumble_left * 100.0).round() as u32;
     let right_pct = (slot.rumble_right * 100.0).round() as u32;
     let t_left = slot.trigger_rumble_left as u32;
@@ -101,18 +107,19 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 .gap(px(12.0))
                 // Left grip motor bento card
                 .child(
-                    div()
+                    hud_panel(glow_hex)
                         .flex_1()
                         .p(px(14.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(border_subtle())
                         .flex()
                         .flex_col()
                         .items_center()
                         .gap(px(12.0))
-                        .child(motor_gauge(left_pct, "LEFT MOTOR (STRONG)", "LOW-FREQ"))
+                        .child(motor_gauge(
+                            left_pct,
+                            "LEFT MOTOR (STRONG)",
+                            "LOW-FREQ",
+                            glow_hex,
+                        ))
                         .child(slider_bar(
                             "rumble-l",
                             "Grip Motor Intensity",
@@ -174,18 +181,19 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 )
                 // Right grip motor bento card
                 .child(
-                    div()
+                    hud_panel(glow_hex)
                         .flex_1()
                         .p(px(14.0))
-                        .rounded(px(4.0))
-                        .bg(bg_card())
-                        .border_1()
-                        .border_color(border_subtle())
                         .flex()
                         .flex_col()
                         .items_center()
                         .gap(px(12.0))
-                        .child(motor_gauge(right_pct, "RIGHT MOTOR (FINE)", "HIGH-FREQ"))
+                        .child(motor_gauge(
+                            right_pct,
+                            "RIGHT MOTOR (FINE)",
+                            "HIGH-FREQ",
+                            glow_hex,
+                        ))
                         .child(slider_bar(
                             "rumble-r",
                             "Grip Motor Intensity",
