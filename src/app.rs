@@ -45,6 +45,7 @@ pub struct UltimateApp {
     pub imu_live_hardware: bool,
     pub low_battery_notified: bool,
     pub editing_profile_idx: Option<usize>,
+    pub editing_macro_idx: Option<usize>,
     pub editing_name_buf: String,
     pub config: ConfigRecord,
     pub undo_stack: Vec<ConfigRecord>,
@@ -135,6 +136,7 @@ impl UltimateApp {
             imu_live_hardware: false,
             low_battery_notified: false,
             editing_profile_idx: None,
+            editing_macro_idx: None,
             editing_name_buf: String::new(),
             config: ConfigRecord::default(),
             undo_stack: Vec::new(),
@@ -510,6 +512,7 @@ impl UltimateApp {
 
     pub fn start_rename_profile(&mut self, idx: usize, cx: &mut Context<Self>) {
         let s = idx.min(2);
+        self.editing_macro_idx = None;
         self.editing_profile_idx = Some(s);
         self.editing_name_buf = self.config.slots[s].name.clone();
         cx.notify();
@@ -525,6 +528,31 @@ impl UltimateApp {
                 self.set_toast(format!("Renamed Slot {}", idx + 1), cx);
                 return;
             }
+        }
+        cx.notify();
+    }
+
+    pub fn start_rename_macro(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let m_idx = idx.min(3);
+        self.editing_profile_idx = None;
+        self.editing_macro_idx = Some(m_idx);
+        let current = self.current_slot().macros[m_idx].name.clone();
+        self.editing_name_buf = if current.trim().is_empty() {
+            format!("Macro {}", m_idx + 1)
+        } else {
+            current
+        };
+        cx.notify();
+    }
+
+    pub fn commit_rename_macro(&mut self, cx: &mut Context<Self>) {
+        if let Some(idx) = self.editing_macro_idx.take() {
+            let new_name: String = self.editing_name_buf.trim().chars().take(15).collect();
+            self.push_undo_snapshot();
+            self.current_slot_mut().macros[idx.min(3)].name = new_name;
+            self.dirty = true;
+            self.set_toast(format!("Renamed Macro {}", idx + 1), cx);
+            return;
         }
         cx.notify();
     }
@@ -732,13 +760,20 @@ impl UltimateApp {
     }
 
     fn handle_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        // Inline profile name editor captures typing
-        if self.editing_profile_idx.is_some() {
+        // Inline profile or macro name editor captures typing
+        if self.editing_profile_idx.is_some() || self.editing_macro_idx.is_some() {
             let key = event.keystroke.key.as_str();
             match key {
-                "enter" => self.commit_rename_profile(cx),
+                "enter" => {
+                    if self.editing_profile_idx.is_some() {
+                        self.commit_rename_profile(cx);
+                    } else {
+                        self.commit_rename_macro(cx);
+                    }
+                }
                 "escape" => {
                     self.editing_profile_idx = None;
+                    self.editing_macro_idx = None;
                     cx.notify();
                 }
                 "backspace" => {
