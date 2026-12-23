@@ -4,6 +4,7 @@ use crate::protocol::LedTheme;
 use crate::views::{
     hud_divider, hud_panel, micro_header, slider_bar, slider_bar_scrub, slot_glow_hex,
 };
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 fn rainbow_24() -> [u32; 24] {
@@ -462,6 +463,92 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                             },
                         )),
                 )
+                // HEX input + Favorite Swatches
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("rgb-hex-input")
+                                .flex_1()
+                                .h(px(26.0))
+                                .px(px(8.0))
+                                .rounded(px(3.0))
+                                .bg(bg_main())
+                                .border_1()
+                                .border_color(if app.editing_rgb_hex {
+                                    accent_amber()
+                                } else {
+                                    border_subtle()
+                                })
+                                .cursor_pointer()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .text_xs()
+                                .font_family(mono_font())
+                                .text_color(if app.editing_rgb_hex {
+                                    accent_amber()
+                                } else {
+                                    text_primary()
+                                })
+                                .child(if app.editing_rgb_hex {
+                                    format!("#{}_", app.rgb_hex_buf)
+                                } else {
+                                    format!("#{edit_col:06X}")
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(9.0))
+                                        .text_color(text_muted())
+                                        .child(if app.editing_rgb_hex { "ENTER" } else { "EDIT HEX" }),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.start_edit_rgb_hex(edit_col, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("rgb-fav-toggle")
+                                .h(px(26.0))
+                                .px(px(9.0))
+                                .rounded(px(3.0))
+                                .bg(if app.rgb_favorites.contains(&edit_col) {
+                                    accent_amber_dim()
+                                } else {
+                                    bg_control()
+                                })
+                                .border_1()
+                                .border_color(if app.rgb_favorites.contains(&edit_col) {
+                                    accent_amber()
+                                } else {
+                                    border_subtle()
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.border_color(accent_amber()))
+                                .flex()
+                                .items_center()
+                                .text_size(px(10.0))
+                                .font_family(mono_font())
+                                .text_color(if app.rgb_favorites.contains(&edit_col) {
+                                    accent_amber()
+                                } else {
+                                    text_secondary()
+                                })
+                                .child(if app.rgb_favorites.contains(&edit_col) {
+                                    "★ SAVED"
+                                } else {
+                                    "☆ FAV"
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_rgb_favorite(edit_col, cx);
+                                })),
+                        ),
+                )
                 // Preset swatches
                 .child(
                     div()
@@ -495,7 +582,45 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                         }))
                                 })),
                         ),
-                ),
+                )
+                // Custom favorite swatches (if any saved)
+                .when(!app.rgb_favorites.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(micro_header("SAVED FAVORITES"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(6.0))
+                                    .flex_wrap()
+                                    .children(app.rgb_favorites.iter().enumerate().map(
+                                        |(i, &col)| {
+                                            let sel = edit_col == col;
+                                            div()
+                                                .id(("fav-swatch", i))
+                                                .w(px(22.0))
+                                                .h(px(22.0))
+                                                .rounded(px(3.0))
+                                                .bg(rgb_u32(col))
+                                                .border_2()
+                                                .border_color(if sel {
+                                                    text_primary()
+                                                } else {
+                                                    border_subtle()
+                                                })
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    apply_color_change(this, col, cx);
+                                                }))
+                                        },
+                                    )),
+                            ),
+                    )
+                }),
         )
         // Right panel: Fire Ring Live Preview & Interactive 24-LED Zone Painter
         .child(
@@ -603,15 +728,53 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                         .child(
                             div()
                                 .flex()
-                                .flex_row()
-                                .justify_between()
-                                .items_center()
+                                .flex_col()
+                                .gap(px(6.0))
                                 .child(micro_header("24-ZONE LED ARRAY (CLICK ANY LED TO PAINT)"))
                                 .child(
                                     div()
                                         .flex()
                                         .flex_row()
-                                        .gap(px(4.0))
+                                        .flex_wrap()
+                                        .gap(px(5.0))
+                                        .child(
+                                            div()
+                                                .id("led-rot-left")
+                                                .px(px(6.0))
+                                                .py(px(2.0))
+                                                .rounded(px(2.0))
+                                                .bg(bg_control())
+                                                .border_1()
+                                                .border_color(border_keycap())
+                                                .cursor_pointer()
+                                                .hover(|s| s.border_color(accent_blue()))
+                                                .text_size(px(9.0))
+                                                .font_family(mono_font())
+                                                .text_color(text_secondary())
+                                                .child("◀")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.rotate_custom_leds(-1, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("led-rot-right")
+                                                .px(px(6.0))
+                                                .py(px(2.0))
+                                                .rounded(px(2.0))
+                                                .bg(bg_control())
+                                                .border_1()
+                                                .border_color(border_keycap())
+                                                .cursor_pointer()
+                                                .hover(|s| s.border_color(accent_blue()))
+                                                .text_size(px(9.0))
+                                                .font_family(mono_font())
+                                                .text_color(text_secondary())
+                                                .child("▶")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.rotate_custom_leds(1, cx);
+                                                })),
+                                        )
                                         .child(
                                             div()
                                                 .id("led-mirror-toggle")

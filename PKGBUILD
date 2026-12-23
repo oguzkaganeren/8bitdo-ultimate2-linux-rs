@@ -32,6 +32,9 @@ package() {
   install -Dm644 "${srcdir}/99-8bitdo-ultimate2.rules" \
     "${pkgdir}/usr/lib/udev/rules.d/99-8bitdo-ultimate2.rules"
 
+  install -Dm644 "${srcdir}/ultimate2-watch.service" \
+    "${pkgdir}/usr/lib/systemd/user/ultimate2-watch.service"
+
   install -Dm644 "${srcdir}/icons/32x32.png" \
     "${pkgdir}/usr/share/icons/hicolor/32x32/apps/ultimate2-gpui.png"
 

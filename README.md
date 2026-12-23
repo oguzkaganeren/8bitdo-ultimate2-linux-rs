@@ -11,6 +11,7 @@ Inspired by the reverse-engineered hardware protocol from [MiguelSanzBr/8bitdo-u
 ## Table of Contents
 
 - [Features](#features)
+- [CLI, Waybar & Auto-Profile Daemon](#cli-waybar--auto-profile-daemon)
 - [Screenshots](#screenshots)
 - [Supported Controllers & Connection Modes](#supported-controllers--connection-modes)
 - [Getting Started](#getting-started)
@@ -26,36 +27,68 @@ Inspired by the reverse-engineered hardware protocol from [MiguelSanzBr/8bitdo-u
 
 ## Features
 
-- **Automatic Device Discovery & Keepalive**: Scans `/sys/class/hidraw` on startup and periodically in the background across **USB**, **2.4GHz Wireless Dongle**, and **Bluetooth / DInput**. Automatically holds the companion `/dev/input/js*` (or `event*`) node open so XInput firmware continues servicing configuration requests without stalling.
-- **Preview Mode**: Launches cleanly even when no controller is connected, letting you explore and inspect every configuration view.
-- **Onboard Profiles (`S1` – `S3`)**: Switch between the 3 hardware profile slots directly from the top HUD or the **Profiles** view, enable/disable individual slots, reset a slot to defaults, and commit changes to controller flash memory (`Apply` / `Sync All Slots`).
+- **Automatic Device Discovery, Multi-Controller Switcher & Keepalive**: Scans `/sys/class/hidraw` on startup and periodically in the background across **USB**, **2.4GHz Wireless Dongle**, and **Bluetooth / DInput**. Supports switching between multiple connected 8BitDo controllers directly from the top bar (`DEV 1/2 ⇄`) or the **Device** view, and holds `/dev/input/js*` open so XInput firmware continues servicing configuration requests without stalling.
+- **Non-Blocking Async Sync, Auto-Apply & Undo/Redo**: Full flash writes run on a background worker thread so the UI never freezes. Includes an optional **Auto-Apply** toggle, unsaved-change slot-switch confirmation, and 32-level **Undo/Redo** (`Ctrl+Z` / `Ctrl+Y`).
+- **Onboard Profiles (`S1` – `S3`), Presets & Unlimited Local Library**: Switch slots from the HUD or **Profiles** view, load built-in genre presets (**FPS Pro**, **Racing Sim**, **Fighting**, **Nintendo A/B**), save/load unlimited local JSON profiles, and run one-click **Full 3-Slot Backup / Restore**.
+- **GUI Game Watcher & `systemd --user` Daemon**: Configure per-game auto-profile rules (`rules.json`) directly in the **Profiles** tab — match running processes to any slot, RGB theme, or local library profile, enable **Battery-Reactive RGB** (red alert on low battery), and toggle the background `systemd --user` watcher service with one click.
 - **Button Mapping (Front & Back Schematics)**:
   - Interactive vector controller wireframe with orthogonal leader lines for both **Front** (`A/B/X/Y`, `View`, `Menu`, `L3/R3`, D-Pad) and **Back** (`LT/RT`, `LB/RB`, `L4/R4`, `PL/PR`) views.
-  - Remap any of the 22 physical inputs to standard buttons, back paddles (`P1–P5`), `Screenshot`, `Turbo Single`, `Turbo Auto`, or directional stick outputs (`LS`/`RS` directions), with instant hardware write-through.
-- **Macro Step Sequencer**:
-  - Up to **4 macros per profile slot**.
-  - Visual step timeline editor supporting **Single**, **Repeat (3x)**, and **Loop** execution modes.
-  - Optional **Uniform interval time (ms)** override or per-step timing, plus quick step appending and one-click step removal.
+  - Remap any of the 22 physical inputs to standard buttons, multi-button combos, back paddles (`P1–P5`), `Screenshot`, `Turbo Single`, `Turbo Auto`, or directional stick outputs (`LS`/`RS` directions), with instant hardware write-through.
+- **Macro Step Sequencer & Analog Capture**:
+  - Up to **4 macros per profile slot** with guided 3-step UI, inline rename, drag-and-drop reordering, and single-macro JSON **Save / Import**.
+  - **Live Controller Recording** captures both digital button presses and **analog stick / trigger deflections** (`ANALOG: ON/OFF`), plus per-step Left Stick direction editing in the step inspector.
 - **TMR Analog Sticks**:
-  - Dual live radar visualizers with real-time **drift percentage**, crosshair tracking, and raw `0–255` coordinates.
-  - Independent **Inner Dead Zone** (`0–128`) and **Outer Range** (`0–128`) tuning for both Left and Right sticks.
-  - Axis toggles: **Invert Left/Right Stick X & Y**, **Swap Left & Right Sticks**, and **Swap Left Stick & D-Pad**.
+  - Dual live radar visualizers with real-time **drift percentage**, **radial circularity error (%)**, trail trace, and raw `0–255` coordinates.
+  - Independent **Inner Dead Zone** (`0–128`) and **Outer Range** (`0–128`) tuning, plus axis invert and stick/D-pad swap toggles.
 - **Hall Effect Triggers**:
-  - Vertical Hall Effect travel gauges with live actuation fill and configurable **Min Threshold (Start)** / **Max Threshold (End)** actuation windows (`0–100%`).
-  - Hardware options for **Swap LT and RT (L2 / R2)** and **Trigger Impulse Rumble**.
+  - Vertical Hall Effect travel gauges with live actuation fill and configurable **Min / Max Threshold** actuation windows (`0–100%`), trigger swap, and **Trigger Impulse Rumble**.
 - **Vibration & Haptics**:
-  - Independent intensity sliders and concentric gauges for the **Left (Strong / Low-Freq)** and **Right (Fine / High-Freq)** grip motors (`0–100%`).
-  - Separate **Left / Right Trigger Impulse** intensity controls.
+  - Independent intensity sliders, concentric gauges, and **Test Left / Right / Pulse** hardware buttons for grip motors and trigger impulse.
 - **Fire Ring RGB Lighting**:
-  - **Default** and **Custom** mode tabs with live ring preview and 24-zone LED array indicator.
-  - Supports **Fire Ring (Dynamic)**, **Tracing RGB (Hotwheel)** with adjustable animation speed (`1–15`), **Custom (24 individual LEDs)**, and **Off**, plus 8 quick color swatches.
-  - Applies directly to the controller without needing a full flash sync.
+  - **Default** and **Custom** mode tabs with live ring preview, **#RRGGBB HEX editor**, persistent **Saved Favorite Swatches**, **Mirror Mode**, **Rotate Left/Right**, and quick 24-LED patterns (**Gradient**, **Fill**, **Rainbow**, **Dual-Tone**).
 - **6-Axis Motion / Gyro**:
-  - Real-time **Gyroscope (`deg/s`)** and **Accelerometer (`g`)** 3-axis sparkline telemetry graphs.
-  - Configurable **Sensitivity**, **Dead Zone Compensation**, **Trigger Mode (`Hold` / `Toggle`)**, **Target (`Left Stick` / `Right Stick`)**, and **Activation Key** (`Always On`, `LT/L2`, `RT/R2`, `LB/L1`, `RB/R1`, `L3`, `R3`, `P1–P4`).
-- **Device Metadata & Live Diagnostics**:
-  - Displays controller model, transport mode, `/dev/hidraw*` node, `VID:PID`, controller & 2.4GHz receiver firmware versions, battery percentage, and config channel status.
-  - Built-in **Polling Rate** monitor (`Hz`, median interval `ms`, and `p99 - median` jitter `ms`) and live HID input monitor.
+  - Real-time **Gyroscope (`deg/s`)** and **Accelerometer (`g`)** 3-axis sparkline telemetry graphs, sensitivity, dead-zone compensation, trigger mode (`Hold` / `Toggle`), target stick, and activation key.
+- **Diagnostics, Chatter Detector, HID Debug Log & Gamepad Nav**:
+  - Displays controller metadata, firmware versions, battery percentage (with low-battery desktop notifications), **Polling Rate / Jitter** monitor, **Switch Chatter Detector (`< 30ms`)**, collapsible **HID Protocol Debug Log**, and optional **Gamepad UI Navigation (`LB`/`RB`)**.
+
+---
+
+## CLI, Waybar & Auto-Profile Daemon
+
+The same `ultimate2-gpui` binary works headlessly when CLI flags are passed:
+
+```bash
+ultimate2-gpui --status [--json]         # Connected controller info & active slot
+ultimate2-gpui --battery [--json]        # Waybar / Polybar compatible JSON battery output
+ultimate2-gpui --slot <1|2|3>            # Switch active onboard profile slot
+ultimate2-gpui --rgb <theme>             # Set LED theme (fire | tracing | custom | off)
+ultimate2-gpui --export <1|2|3> <file>   # Export a single profile slot to JSON
+ultimate2-gpui --import <1|2|3> <file>   # Import a JSON profile into a slot and sync
+ultimate2-gpui --backup <file>           # Backup all 3 slots to JSON
+ultimate2-gpui --restore <file>          # Restore all 3 slots from JSON
+ultimate2-gpui --init-rules              # Create ~/.config/ultimate2-gpui/rules.json
+ultimate2-gpui --watch [--interval 2]    # Auto-switch profiles & RGB based on running games
+```
+
+### Waybar Battery Module Example
+
+```jsonc
+"custom/ultimate2": {
+  "exec": "ultimate2-gpui --battery --json",
+  "return-type": "json",
+  "interval": 30,
+  "format": "󰊴 {text}",
+  "on-click": "ultimate2-gpui"
+}
+```
+
+### Background Auto-Profile Service (`systemd --user`)
+
+You can toggle the watcher service directly from the **Profiles** tab (`ENABLE DAEMON`), or enable it manually:
+
+```bash
+systemctl --user enable --now ultimate2-watch.service
+```
 
 ---
 

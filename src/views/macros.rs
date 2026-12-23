@@ -548,6 +548,27 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                         )
                                         .into_any_element()
                                 })
+                                .child(
+                                    div()
+                                        .id("macro-save-json")
+                                        .h(px(24.0))
+                                        .px(px(9.0))
+                                        .rounded(px(2.0))
+                                        .bg(bg_control())
+                                        .border_1()
+                                        .border_color(border_subtle())
+                                        .cursor_pointer()
+                                        .hover(|s| s.border_color(accent_blue()).text_color(accent_blue()))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(10.0))
+                                        .font_family(mono_font())
+                                        .text_color(text_secondary())
+                                        .child("SAVE JSON")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.save_current_macro_to_library(cx);
+                                        })),
+                                )
                                 .when(has_steps, |el| {
                                     el.child(
                                         div()
@@ -1187,36 +1208,80 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 )
                                 .child(
                                     div()
-                                        .id("macro-live-record")
-                                        .h(px(26.0))
-                                        .px(px(11.0))
-                                        .rounded(px(3.0))
-                                        .bg(if recording {
-                                            accent_red()
-                                        } else {
-                                            rgb(0x2a1418)
-                                        })
-                                        .border_1()
-                                        .border_color(accent_red())
-                                        .cursor_pointer()
                                         .flex()
+                                        .flex_row()
                                         .items_center()
-                                        .text_size(px(10.0))
-                                        .font_family(mono_font())
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(if recording {
-                                            bg_main()
-                                        } else {
-                                            accent_red()
-                                        })
-                                        .child(if recording {
-                                            "■ STOP RECORDING"
-                                        } else {
-                                            "● RECORD FROM CONTROLLER"
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_macro_recording(cx);
-                                        })),
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .id("macro-analog-toggle")
+                                                .h(px(26.0))
+                                                .px(px(8.0))
+                                                .rounded(px(3.0))
+                                                .bg(if app.macro_record_analog {
+                                                    accent_blue_dim()
+                                                } else {
+                                                    bg_control()
+                                                })
+                                                .border_1()
+                                                .border_color(if app.macro_record_analog {
+                                                    accent_blue()
+                                                } else {
+                                                    border_subtle()
+                                                })
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .text_size(px(10.0))
+                                                .font_family(mono_font())
+                                                .text_color(if app.macro_record_analog {
+                                                    accent_blue()
+                                                } else {
+                                                    text_muted()
+                                                })
+                                                .child(if app.macro_record_analog {
+                                                    "ANALOG: ON"
+                                                } else {
+                                                    "ANALOG: OFF"
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.macro_record_analog = !this.macro_record_analog;
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("macro-live-record")
+                                                .h(px(26.0))
+                                                .px(px(11.0))
+                                                .rounded(px(3.0))
+                                                .bg(if recording {
+                                                    accent_red()
+                                                } else {
+                                                    rgb(0x2a1418)
+                                                })
+                                                .border_1()
+                                                .border_color(accent_red())
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .text_size(px(10.0))
+                                                .font_family(mono_font())
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(if recording {
+                                                    bg_main()
+                                                } else {
+                                                    accent_red()
+                                                })
+                                                .child(if recording {
+                                                    "■ STOP RECORDING"
+                                                } else {
+                                                    "● RECORD FROM CONTROLLER"
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.toggle_macro_recording(cx);
+                                                })),
+                                        ),
                                 ),
                         )
                         // Live recording banner
@@ -1536,6 +1601,121 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                                     })),
                                             ),
                                     )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(8.0))
+                                            .pt(px(4.0))
+                                            .border_t_1()
+                                            .border_color(border_subtle())
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.0))
+                                                    .font_family(mono_font())
+                                                    .text_color(text_secondary())
+                                                    .child(format!(
+                                                        "ANALOG: LS({},{}) RS({},{}) LT:{} RT:{}",
+                                                        step.lx,
+                                                        step.ly,
+                                                        step.rx,
+                                                        step.ry,
+                                                        (step.analog_trigger >> 8) as u8,
+                                                        (step.analog_trigger & 0xFF) as u8
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .gap(px(4.0))
+                                                    .children(
+                                                        [
+                                                            ("LS↑", 0x7Fu8, 0x00u8),
+                                                            ("LS↓", 0x7F, 0xFF),
+                                                            ("LS←", 0x00, 0x7F),
+                                                            ("LS→", 0xFF, 0x7F),
+                                                            ("LS⊙", 0x7F, 0x7F),
+                                                        ]
+                                                        .iter()
+                                                        .enumerate()
+                                                        .map(|(di, &(dlbl, dlx, dly))| {
+                                                            div()
+                                                                .id(("step-ls-dir", di))
+                                                                .px(px(6.0))
+                                                                .py(px(2.0))
+                                                                .rounded(px(2.0))
+                                                                .bg(bg_card())
+                                                                .border_1()
+                                                                .border_color(border_keycap())
+                                                                .cursor_pointer()
+                                                                .hover(|s| s.border_color(accent_blue()))
+                                                                .text_size(px(9.0))
+                                                                .font_family(mono_font())
+                                                                .text_color(accent_blue())
+                                                                .child(dlbl)
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        this.push_undo_snapshot();
+                                                                        if let Some(st) = this
+                                                                            .current_slot_mut()
+                                                                            .macros[sel_macro]
+                                                                            .steps
+                                                                            .get_mut(step_idx)
+                                                                        {
+                                                                            st.lx = dlx;
+                                                                            st.ly = dly;
+                                                                        }
+                                                                        this.mark_dirty(cx);
+                                                                    },
+                                                                ))
+                                                        }),
+                                                    ),
+                                            ),
+                                    )
+                                    .when(!app.saved_macros.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap(px(4.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(9.0))
+                                                        .font_family(mono_font())
+                                                        .text_color(text_muted())
+                                                        .child("IMPORT SAVED:"),
+                                                )
+                                                .children(app.saved_macros.iter().take(6).enumerate().map(
+                                                    |(mi, entry)| {
+                                                        let p = entry.path.clone();
+                                                        div()
+                                                            .id(("macro-lib-import", mi))
+                                                            .px(px(6.0))
+                                                            .py(px(2.0))
+                                                            .rounded(px(2.0))
+                                                            .bg(bg_card())
+                                                            .border_1()
+                                                            .border_color(border_subtle())
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.border_color(accent_blue()))
+                                                            .text_size(px(9.0))
+                                                            .font_family(mono_font())
+                                                            .text_color(text_secondary())
+                                                            .child(entry.name.clone())
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.load_macro_into_current(&p, cx);
+                                                                },
+                                                            ))
+                                                    },
+                                                )),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .flex()

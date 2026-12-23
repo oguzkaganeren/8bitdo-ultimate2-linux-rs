@@ -281,6 +281,7 @@ pub struct ControllerConnection {
     pub raw_config: Option<Vec<u8>>,
     pub live_state: DInputState,
     pub poll_intervals_ms: VecDeque<f32>,
+    pub hid_log: VecDeque<String>,
     last_dinput_report: Option<Instant>,
     disconnected: bool,
     shared_js: Option<Arc<Mutex<SharedLiveInput>>>,
@@ -475,6 +476,7 @@ impl ControllerConnection {
                 raw_config: None,
                 live_state: DInputState::default(),
                 poll_intervals_ms: VecDeque::with_capacity(64),
+                hid_log: VecDeque::with_capacity(64),
                 last_dinput_report: None,
                 disconnected: false,
                 shared_js: None,
@@ -534,6 +536,7 @@ impl ControllerConnection {
             raw_config: None,
             live_state: DInputState::default(),
             poll_intervals_ms: VecDeque::with_capacity(64),
+            hid_log: VecDeque::with_capacity(64),
             last_dinput_report: None,
             disconnected: false,
             shared_js,
@@ -583,6 +586,25 @@ impl ControllerConnection {
         }
     }
 
+    pub fn clear_hid_log(&mut self) {
+        self.hid_log.clear();
+    }
+
+    fn log_hid_packet(&mut self, dir: &str, bytes: &[u8]) {
+        if self.hid_log.len() >= 64 {
+            self.hid_log.pop_front();
+        }
+        let preview_len = bytes.len().min(16);
+        let hex: String = bytes[..preview_len]
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let suffix = if bytes.len() > preview_len { " .." } else { "" };
+        self.hid_log
+            .push_back(format!("{dir} [{:02}B] {hex}{suffix}", bytes.len()));
+    }
+
     fn write_report(&mut self, pkt: &[u8]) -> io::Result<()> {
         let Some(ref mut f) = self.hidraw else {
             return Err(io::Error::new(io::ErrorKind::NotConnected, "not connected"));
@@ -599,6 +621,7 @@ impl ControllerConnection {
             }
             return Err(e);
         }
+        self.log_hid_packet("TX", &buf[..n]);
         Ok(())
     }
 
@@ -619,7 +642,10 @@ impl ControllerConnection {
         }
         let mut buf = [0u8; REPORT_SIZE];
         match f.read(&mut buf) {
-            Ok(n) if n > 0 => Some(buf),
+            Ok(n) if n > 0 => {
+                self.log_hid_packet("RX", &buf[..n]);
+                Some(buf)
+            }
             Err(ref e)
                 if matches!(
                     e.raw_os_error(),

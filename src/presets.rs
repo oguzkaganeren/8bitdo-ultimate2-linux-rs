@@ -2,7 +2,7 @@
 
 use crate::cli::config_root_dir;
 use crate::protocol::{
-    default_mappings, ConfigRecord, ProfileSlot, FEAT_TRIGGER_RUMBLE,
+    default_mappings, ConfigRecord, MacroRecord, ProfileSlot, FEAT_TRIGGER_RUMBLE,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -228,6 +228,91 @@ pub fn load_full_backup() -> Result<ConfigRecord, String> {
     ConfigRecord::from_json(&text).map_err(|e| format!("Invalid backup JSON: {e}"))
 }
 
+pub fn macros_dir() -> PathBuf {
+    config_root_dir().join("macros")
+}
+
+pub fn save_macro_json(rec: &MacroRecord, fallback_idx: usize) -> Result<PathBuf, String> {
+    let dir = macros_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Create dir failed: {e}"))?;
+    let base = if rec.name.trim().is_empty() {
+        format!("macro-{}", fallback_idx + 1)
+    } else {
+        sanitize_filename(&rec.name)
+    };
+    let path = dir.join(format!("{base}.json"));
+    let json = serde_json::to_string_pretty(rec).map_err(|e| format!("Serialize error: {e}"))?;
+    fs::write(&path, json).map_err(|e| format!("Write error: {e}"))?;
+    Ok(path)
+}
+
+pub fn load_macro_json(path: &Path) -> Result<MacroRecord, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("Read error: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("Invalid macro JSON: {e}"))
+}
+
+pub fn list_saved_macros() -> Vec<LibraryEntry> {
+    let dir = macros_dir();
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("macro")
+            .to_string();
+        let display_name = fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<MacroRecord>(&t).ok())
+            .map(|m| {
+                let n = m.name.trim();
+                if n.is_empty() { stem.clone() } else { n.to_string() }
+            })
+            .unwrap_or(stem);
+        out.push(LibraryEntry {
+            name: display_name,
+            path,
+        });
+    }
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out
+}
+
+pub fn rgb_favorites_path() -> PathBuf {
+    config_root_dir().join("rgb-favorites.json")
+}
+
+pub fn load_rgb_favorites() -> Vec<u32> {
+    fs::read_to_string(rgb_favorites_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<u32>>(&t).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_rgb_favorites(colors: &[u32]) -> Result<(), String> {
+    let path = rgb_favorites_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Create dir failed: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(colors).map_err(|e| format!("Serialize error: {e}"))?;
+    fs::write(&path, json).map_err(|e| format!("Write error: {e}"))
+}
+
+/// Parse a `#RRGGBB` or `RRGGBB` hex color string into `0x00RRGGBB`.
+pub fn parse_hex_color(input: &str) -> Option<u32> {
+    let cleaned = input.trim().trim_start_matches('#');
+    if cleaned.len() != 6 || !cleaned.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(cleaned, 16).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,5 +339,14 @@ mod tests {
         let race = build_preset("racing");
         assert!(race.has_feature(FEAT_TRIGGER_RUMBLE));
         assert_eq!(race.mappings[18], 0x0000_0800); // P1 -> RB
+    }
+
+    #[test]
+    fn parse_hex_color_valid_and_invalid() {
+        assert_eq!(parse_hex_color("#5AC8FA"), Some(0x005A_C8FA));
+        assert_eq!(parse_hex_color("ff00aa"), Some(0x00FF_00AA));
+        assert_eq!(parse_hex_color("  #000000 "), Some(0));
+        assert_eq!(parse_hex_color("#FFF"), None);
+        assert_eq!(parse_hex_color("ZZZZZZ"), None);
     }
 }

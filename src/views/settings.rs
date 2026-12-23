@@ -227,10 +227,62 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                         )))
                         .child(
                             div()
-                                .text_size(px(10.0))
-                                .font_family(mono_font())
-                                .text_color(text_muted())
-                                .child("SHORTCUTS: [1-3] Slots | [Ctrl+S] Apply | [R] Rescan"),
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .id("pad-nav-toggle")
+                                        .h(px(22.0))
+                                        .px(px(8.0))
+                                        .rounded(px(2.0))
+                                        .bg(if app.gamepad_nav_enabled {
+                                            accent_blue_dim()
+                                        } else {
+                                            bg_control()
+                                        })
+                                        .border_1()
+                                        .border_color(if app.gamepad_nav_enabled {
+                                            accent_blue()
+                                        } else {
+                                            border_subtle()
+                                        })
+                                        .cursor_pointer()
+                                        .hover(|s| s.border_color(accent_blue()))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(9.0))
+                                        .font_family(mono_font())
+                                        .text_color(if app.gamepad_nav_enabled {
+                                            accent_blue()
+                                        } else {
+                                            text_muted()
+                                        })
+                                        .child(if app.gamepad_nav_enabled {
+                                            "PAD NAV (LB/RB): ON"
+                                        } else {
+                                            "PAD NAV: OFF"
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.gamepad_nav_enabled = !this.gamepad_nav_enabled;
+                                            this.set_toast(
+                                                if this.gamepad_nav_enabled {
+                                                    "Gamepad navigation enabled — use LB/RB to switch tabs"
+                                                } else {
+                                                    "Gamepad navigation disabled"
+                                                },
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .font_family(mono_font())
+                                        .text_color(text_muted())
+                                        .child("SHORTCUTS: [1-3] Slots | [Ctrl+S] Apply | [R] Rescan"),
+                                ),
                         ),
                 )
                 .when(app.discovered_devices.is_empty(), |el| {
@@ -310,6 +362,236 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 })),
                         )
                 })),
+        )
+        // Diagnostics: Switch Chatter Detector & Collapsible HID Protocol Log
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(12.0))
+                .w_full()
+                // Switch Chatter Detector
+                .child(
+                    hud_panel(glow_hex)
+                        .flex_1()
+                        .p(px(14.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .pb(px(6.0))
+                                .border_b_1()
+                                .border_color(hud_divider(glow_hex))
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .items_center()
+                                .child(micro_header("SWITCH CHATTER DETECTOR (< 30MS)"))
+                                .child(
+                                    div()
+                                        .id("chatter-clear")
+                                        .px(px(7.0))
+                                        .py(px(2.0))
+                                        .rounded(px(2.0))
+                                        .bg(bg_control())
+                                        .border_1()
+                                        .border_color(border_subtle())
+                                        .cursor_pointer()
+                                        .hover(|s| s.border_color(accent_blue()))
+                                        .text_size(px(9.0))
+                                        .font_family(mono_font())
+                                        .text_color(text_secondary())
+                                        .child("RESET")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.chatter_events.clear();
+                                            this.chatter_last_press.clear();
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .p(px(10.0))
+                                .rounded(px(2.0))
+                                .bg(bg_main())
+                                .border_1()
+                                .border_color(if app.chatter_events.is_empty() {
+                                    border_subtle()
+                                } else {
+                                    accent_amber()
+                                })
+                                .text_size(px(11.0))
+                                .font_family(mono_font())
+                                .text_color(if app.chatter_events.is_empty() {
+                                    accent_green()
+                                } else {
+                                    accent_amber()
+                                })
+                                .child(if app.chatter_events.is_empty() {
+                                    "HEALTHY — No accidental double-presses detected.\nTap buttons repeatedly to test switch debounce."
+                                        .to_string()
+                                } else {
+                                    app.chatter_events
+                                        .iter()
+                                        .rev()
+                                        .take(6)
+                                        .cloned()
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                }),
+                        ),
+                )
+                // Collapsible HID Protocol Debug Log
+                .child(
+                    hud_panel(glow_hex)
+                        .flex_1()
+                        .p(px(14.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .pb(px(6.0))
+                                .border_b_1()
+                                .border_color(hud_divider(glow_hex))
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .items_center()
+                                .child(micro_header("HID PROTOCOL DEBUG LOG"))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap(px(5.0))
+                                        .child(
+                                            div()
+                                                .id("hid-log-toggle")
+                                                .px(px(7.0))
+                                                .py(px(2.0))
+                                                .rounded(px(2.0))
+                                                .bg(if app.show_hid_log {
+                                                    accent_blue_dim()
+                                                } else {
+                                                    bg_control()
+                                                })
+                                                .border_1()
+                                                .border_color(if app.show_hid_log {
+                                                    accent_blue()
+                                                } else {
+                                                    border_subtle()
+                                                })
+                                                .cursor_pointer()
+                                                .text_size(px(9.0))
+                                                .font_family(mono_font())
+                                                .text_color(if app.show_hid_log {
+                                                    accent_blue()
+                                                } else {
+                                                    text_secondary()
+                                                })
+                                                .child(if app.show_hid_log { "HIDE" } else { "SHOW" })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.show_hid_log = !this.show_hid_log;
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("hid-log-copy")
+                                                .px(px(7.0))
+                                                .py(px(2.0))
+                                                .rounded(px(2.0))
+                                                .bg(bg_control())
+                                                .border_1()
+                                                .border_color(border_subtle())
+                                                .cursor_pointer()
+                                                .hover(|s| s.border_color(accent_blue()))
+                                                .text_size(px(9.0))
+                                                .font_family(mono_font())
+                                                .text_color(text_secondary())
+                                                .child("COPY")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let dump = this
+                                                        .connection
+                                                        .as_ref()
+                                                        .map(|c| {
+                                                            c.hid_log
+                                                                .iter()
+                                                                .cloned()
+                                                                .collect::<Vec<_>>()
+                                                                .join("\n")
+                                                        })
+                                                        .unwrap_or_default();
+                                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                                        dump,
+                                                    ));
+                                                    this.set_toast(
+                                                        "Copied HID packet log to clipboard",
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("hid-log-clear")
+                                                .px(px(7.0))
+                                                .py(px(2.0))
+                                                .rounded(px(2.0))
+                                                .bg(bg_control())
+                                                .border_1()
+                                                .border_color(border_subtle())
+                                                .cursor_pointer()
+                                                .hover(|s| s.border_color(accent_red()))
+                                                .text_size(px(9.0))
+                                                .font_family(mono_font())
+                                                .text_color(text_muted())
+                                                .child("CLR")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if let Some(ref mut c) = this.connection {
+                                                        c.clear_hid_log();
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .p(px(10.0))
+                                .rounded(px(2.0))
+                                .bg(bg_main())
+                                .border_1()
+                                .border_color(border_subtle())
+                                .text_size(px(10.0))
+                                .font_family(mono_font())
+                                .text_color(text_secondary())
+                                .child(if !app.show_hid_log {
+                                    let count = app
+                                        .connection
+                                        .as_ref()
+                                        .map(|c| c.hid_log.len())
+                                        .unwrap_or(0);
+                                    format!(
+                                        "{count} HID frames buffered. Click SHOW to inspect raw TX/RX frames."
+                                    )
+                                } else if let Some(ref conn) = app.connection {
+                                    if conn.hid_log.is_empty() {
+                                        "No vendor HID packets logged yet.".to_string()
+                                    } else {
+                                        conn.hid_log
+                                            .iter()
+                                            .rev()
+                                            .take(8)
+                                            .cloned()
+                                            .collect::<Vec<_>>()
+                                            .join("\n")
+                                    }
+                                } else {
+                                    "Connect a controller to capture HID frames.".to_string()
+                                }),
+                        ),
+                ),
         )
         // Permission note with one-click udev command copy
         .when_some(perm_note, |el, note| {

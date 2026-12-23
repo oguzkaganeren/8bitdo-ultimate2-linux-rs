@@ -1,0 +1,12 @@
+[Unit]
+Description=8BitDo Ultimate 2 Auto-Profile Watcher
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ultimate2-gpui --watch
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

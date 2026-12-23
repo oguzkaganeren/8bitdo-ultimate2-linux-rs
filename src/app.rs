@@ -1,10 +1,16 @@
+use crate::cli::{
+    list_running_user_processes, load_or_default_watch_config, save_watch_config,
+    set_systemd_watch_service, systemd_watch_service_active, WatchConfig, WatchRule,
+};
 use crate::device::{
     discover_devices, ControllerConnection, DeviceInfo, DiscoveredDevice, Transport,
 };
 use crate::model::*;
 use crate::presets::{
-    build_preset, delete_library_profile, list_library_profiles, load_full_backup,
-    load_slot_from_library, save_full_backup, save_slot_to_library, LibraryEntry,
+    build_preset, delete_library_profile, list_library_profiles, list_saved_macros,
+    load_full_backup, load_macro_json, load_rgb_favorites, load_slot_from_library,
+    parse_hex_color, save_full_backup, save_macro_json, save_rgb_favorites,
+    save_slot_to_library, LibraryEntry,
 };
 use crate::protocol::{
     ConfigRecord, DInputState, LedTheme, MacroStep, ProfileSlot, COMBO_BITS,
@@ -12,7 +18,7 @@ use crate::protocol::{
 use crate::views;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -36,17 +42,39 @@ pub struct UltimateApp {
     pub selected_macro: usize,
     pub selected_macro_step: Option<usize>,
     pub recording_macro: bool,
+    pub macro_record_analog: bool,
     pub last_record_at: Option<Instant>,
     pub prev_recorded_bits: u16,
+    pub prev_recorded_analog: (u8, u8, u8, u8, u16),
+    pub saved_macros: Vec<LibraryEntry>,
     pub rgb_brush_color: u32,
     pub rgb_edit_bg: bool,
     pub rgb_mirror_mode: bool,
+    pub rgb_favorites: Vec<u32>,
+    pub editing_rgb_hex: bool,
+    pub rgb_hex_buf: String,
     pub imu_simulate: bool,
     pub imu_live_hardware: bool,
     pub low_battery_notified: bool,
+    pub low_battery_rgb_active: bool,
     pub editing_profile_idx: Option<usize>,
     pub editing_macro_idx: Option<usize>,
     pub editing_name_buf: String,
+    pub editing_watch_rule: bool,
+    pub watch_rule_buf: String,
+    pub watch_config: WatchConfig,
+    pub watch_service_active: bool,
+    pub running_processes: Vec<String>,
+    pub show_hid_log: bool,
+    pub chatter_last_press: HashMap<String, Instant>,
+    pub chatter_events: VecDeque<String>,
+    pub prev_pressed_buttons: Vec<String>,
+    pub gamepad_nav_enabled: bool,
+    pub last_gamepad_nav_at: Option<Instant>,
+    pub auto_apply: bool,
+    pub auto_apply_deadline: Option<Instant>,
+    pub syncing: bool,
+    pub pending_slot_switch: Option<(usize, Instant)>,
     pub config: ConfigRecord,
     pub undo_stack: Vec<ConfigRecord>,
     pub redo_stack: Vec<ConfigRecord>,
@@ -128,17 +156,39 @@ impl UltimateApp {
             selected_macro: 0,
             selected_macro_step: None,
             recording_macro: false,
+            macro_record_analog: true,
             last_record_at: None,
             prev_recorded_bits: 0,
+            prev_recorded_analog: (128, 128, 128, 128, 0),
+            saved_macros: list_saved_macros(),
             rgb_brush_color: 0x5ac8fa,
             rgb_edit_bg: false,
             rgb_mirror_mode: false,
+            rgb_favorites: load_rgb_favorites(),
+            editing_rgb_hex: false,
+            rgb_hex_buf: String::new(),
             imu_simulate: false,
             imu_live_hardware: false,
             low_battery_notified: false,
+            low_battery_rgb_active: false,
             editing_profile_idx: None,
             editing_macro_idx: None,
             editing_name_buf: String::new(),
+            editing_watch_rule: false,
+            watch_rule_buf: String::new(),
+            watch_config: load_or_default_watch_config(),
+            watch_service_active: systemd_watch_service_active(),
+            running_processes: Vec::new(),
+            show_hid_log: false,
+            chatter_last_press: HashMap::new(),
+            chatter_events: VecDeque::with_capacity(32),
+            prev_pressed_buttons: Vec::new(),
+            gamepad_nav_enabled: false,
+            last_gamepad_nav_at: None,
+            auto_apply: false,
+            auto_apply_deadline: None,
+            syncing: false,
+            pending_slot_switch: None,
             config: ConfigRecord::default(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -189,6 +239,16 @@ impl UltimateApp {
                         }
                     }
 
+                    // Auto-apply debounced sync
+                    if app.auto_apply && app.dirty && !app.syncing {
+                        if let Some(deadline) = app.auto_apply_deadline {
+                            if Instant::now() >= deadline {
+                                app.auto_apply_deadline = None;
+                                app.sync_to_controller(cx);
+                            }
+                        }
+                    }
+
                     // Hot-unplug check (~1x/sec) and periodic battery refresh (~15s)
                     let mut unplugged = false;
                     if let Some(ref mut conn) = app.connection {
@@ -236,10 +296,33 @@ impl UltimateApp {
                                     }
                                 }
 
-                                // Live Macro Recording (captures presses and release gaps)
+                                // Live Macro Recording (captures digital presses + optional analog sticks/triggers)
                                 if app.recording_macro {
                                     let bits = live_state_to_macro_bits(&st);
-                                    if bits != app.prev_recorded_bits {
+                                    let q = |v: u8| -> u8 {
+                                        if (v as i16 - 128).abs() < 24 {
+                                            0x7F
+                                        } else {
+                                            v
+                                        }
+                                    };
+                                    let (lx, ly, rx, ry, trig) = if app.macro_record_analog {
+                                        let lt = if st.lt > 25 { st.lt } else { 0 };
+                                        let rt = if st.rt > 25 { st.rt } else { 0 };
+                                        (q(st.lx), q(st.ly), q(st.rx), q(st.ry), ((lt as u16) << 8) | (rt as u16))
+                                    } else {
+                                        (0x7F, 0x7F, 0x7F, 0x7F, 0)
+                                    };
+                                    let analog_tuple = (lx, ly, rx, ry, trig);
+                                    let analog_active = app.macro_record_analog
+                                        && (lx != 0x7F || ly != 0x7F || rx != 0x7F || ry != 0x7F || trig != 0);
+                                    let analog_changed = app.macro_record_analog
+                                        && ((lx as i16 - app.prev_recorded_analog.0 as i16).abs() >= 24
+                                            || (ly as i16 - app.prev_recorded_analog.1 as i16).abs() >= 24
+                                            || (rx as i16 - app.prev_recorded_analog.2 as i16).abs() >= 24
+                                            || (ry as i16 - app.prev_recorded_analog.3 as i16).abs() >= 24
+                                            || (trig != app.prev_recorded_analog.4));
+                                    if bits != app.prev_recorded_bits || analog_changed {
                                         let now = Instant::now();
                                         let dt = app
                                             .last_record_at
@@ -254,22 +337,84 @@ impl UltimateApp {
                                         let sel = app.selected_macro.min(3);
                                         let slot_idx = (app.config.cur_slot as usize).min(2);
                                         let steps = &mut app.config.slots[slot_idx].macros[sel].steps;
-                                        if bits != 0 && steps.len() < 200 {
+                                        if (bits != 0 || analog_active) && steps.len() < 200 {
                                             steps.push(MacroStep {
                                                 duration_ms: dt,
                                                 buttons: bits,
-                                                ..Default::default()
+                                                analog_trigger: trig,
+                                                lx,
+                                                ly,
+                                                rx,
+                                                ry,
                                             });
                                             app.dirty = true;
-                                        } else if bits == 0 && !steps.is_empty() {
-                                            // Update previous step's actual hold duration on release
+                                        } else if bits == 0 && !analog_active && !steps.is_empty() {
                                             if let Some(last) = steps.last_mut() {
                                                 last.duration_ms = dt;
                                                 app.dirty = true;
                                             }
                                         }
+                                        app.prev_recorded_analog = analog_tuple;
                                     }
                                     app.prev_recorded_bits = bits;
+                                }
+
+                                // Button switch chatter detector (< 30ms double-press)
+                                {
+                                    let now = Instant::now();
+                                    for btn in &st.buttons {
+                                        if !app.prev_pressed_buttons.iter().any(|p| p == btn) {
+                                            if let Some(prev_at) = app.chatter_last_press.get(btn) {
+                                                let ms = now.duration_since(*prev_at).as_millis();
+                                                if ms > 0 && ms < 30 {
+                                                    if app.chatter_events.len() >= 24 {
+                                                        app.chatter_events.pop_front();
+                                                    }
+                                                    app.chatter_events.push_back(format!(
+                                                        "{btn}: double-press ({ms}ms)"
+                                                    ));
+                                                }
+                                            }
+                                            app.chatter_last_press.insert(btn.clone(), now);
+                                        }
+                                    }
+                                    app.prev_pressed_buttons = st.buttons.clone();
+                                }
+
+                                // Optional Gamepad-driven UI navigation (LB/RB switch tabs)
+                                if app.gamepad_nav_enabled && !app.recording_macro {
+                                    let now = Instant::now();
+                                    let ready = app
+                                        .last_gamepad_nav_at
+                                        .map(|t| now.duration_since(t) >= Duration::from_millis(220))
+                                        .unwrap_or(true);
+                                    if ready {
+                                        let all_tabs = [
+                                            AppTab::Mapping,
+                                            AppTab::Macros,
+                                            AppTab::Stick,
+                                            AppTab::Trigger,
+                                            AppTab::Vibration,
+                                            AppTab::Rgb,
+                                            AppTab::Motion,
+                                            AppTab::Profiles,
+                                            AppTab::Settings,
+                                        ];
+                                        let cur_i = all_tabs
+                                            .iter()
+                                            .position(|&t| t == app.active_tab)
+                                            .unwrap_or(0);
+                                        if st.is_pressed("RB") {
+                                            app.active_tab = all_tabs[(cur_i + 1) % all_tabs.len()];
+                                            app.selected_button = None;
+                                            app.last_gamepad_nav_at = Some(now);
+                                        } else if st.is_pressed("LB") {
+                                            app.active_tab = all_tabs
+                                                [(cur_i + all_tabs.len() - 1) % all_tabs.len()];
+                                            app.selected_button = None;
+                                            app.last_gamepad_nav_at = Some(now);
+                                        }
+                                    }
                                 }
 
                                 // Real 6-axis IMU telemetry from DInput reports (or optional stick preview)
@@ -297,6 +442,7 @@ impl UltimateApp {
                                 app.live_state = Some(st);
                                 app.device_info.battery = conn.info.battery;
                                 if let Some(bat) = conn.info.battery {
+                                    let thresh = app.watch_config.low_battery_threshold.clamp(5, 50);
                                     if bat <= 15 && !app.low_battery_notified {
                                         app.low_battery_notified = true;
                                         send_desktop_notification(
@@ -309,11 +455,30 @@ impl UltimateApp {
                                     } else if bat >= 25 {
                                         app.low_battery_notified = false;
                                     }
+                                    if app.watch_config.battery_reactive_rgb {
+                                        if bat <= thresh && !app.low_battery_rgb_active && conn.info.can_write_config {
+                                            let slot_idx = (app.config.cur_slot as usize).min(2);
+                                            let _ = conn.apply_led_config(
+                                                slot_idx,
+                                                LedTheme::Dynamic,
+                                                0x00FF_2222,
+                                                0x0033_0000,
+                                                0x00FF_2222,
+                                                0x0033_0000,
+                                                8,
+                                                &[0x00FF_2222; 24],
+                                            );
+                                            app.low_battery_rgb_active = true;
+                                        } else if bat > thresh.saturating_add(5) && app.low_battery_rgb_active {
+                                            app.low_battery_rgb_active = false;
+                                            let _ = conn.set_led_theme(app.config.active_theme);
+                                        }
+                                    }
                                 }
                                 needs_notify = true;
                             }
                         }
-                    } else if ticks.is_multiple_of(120) {
+                    } else if !app.syncing && ticks.is_multiple_of(120) {
                         app.try_auto_connect(cx);
                         return;
                     }
@@ -452,7 +617,253 @@ impl UltimateApp {
 
     pub fn mark_dirty(&mut self, cx: &mut Context<Self>) {
         self.dirty = true;
+        if self.auto_apply {
+            self.auto_apply_deadline = Some(Instant::now() + Duration::from_millis(450));
+        }
         cx.notify();
+    }
+
+    pub fn toggle_auto_apply(&mut self, cx: &mut Context<Self>) {
+        self.auto_apply = !self.auto_apply;
+        if self.auto_apply && self.dirty {
+            self.auto_apply_deadline = Some(Instant::now() + Duration::from_millis(200));
+        } else {
+            self.auto_apply_deadline = None;
+        }
+        self.set_toast(
+            if self.auto_apply {
+                "Auto-Apply enabled (changes sync automatically)"
+            } else {
+                "Auto-Apply disabled (press Ctrl+S to sync)"
+            },
+            cx,
+        );
+    }
+
+    pub fn cycle_discovered_device(&mut self, cx: &mut Context<Self>) {
+        if self.discovered_devices.len() <= 1 {
+            return;
+        }
+        let cur_idx = self
+            .discovered_devices
+            .iter()
+            .position(|d| d.hidraw_path.display().to_string() == self.device_info.device_path)
+            .unwrap_or(0);
+        let next = (cur_idx + 1) % self.discovered_devices.len();
+        self.connect_discovered_index(next, cx);
+    }
+
+    // --- Auto-Profile Game Watcher GUI helpers ---
+    pub fn refresh_running_processes(&mut self, cx: &mut Context<Self>) {
+        self.running_processes = list_running_user_processes();
+        self.watch_service_active = systemd_watch_service_active();
+        cx.notify();
+    }
+
+    pub fn persist_watch_config(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        match save_watch_config(&self.watch_config) {
+            Ok(_) => self.set_toast(msg, cx),
+            Err(e) => self.set_toast(format!("Rules save error: {e}"), cx),
+        }
+    }
+
+    pub fn add_watch_rule(&mut self, process: String, cx: &mut Context<Self>) {
+        let trimmed = process.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let cur_slot = (self.config.cur_slot as u8).min(2) + 1;
+        self.watch_config.rules.push(WatchRule {
+            process: trimmed.clone(),
+            slot: cur_slot,
+            rgb: None,
+            library_profile: None,
+        });
+        self.persist_watch_config(format!("Added watch rule for '{trimmed}' -> S{cur_slot}"), cx);
+    }
+
+    pub fn remove_watch_rule(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.watch_config.rules.len() {
+            let removed = self.watch_config.rules.remove(idx);
+            self.persist_watch_config(format!("Removed rule '{}'", removed.process), cx);
+        }
+    }
+
+    pub fn cycle_watch_rule_slot(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(rule) = self.watch_config.rules.get_mut(idx) {
+            rule.slot = (rule.slot % 3) + 1;
+            let s = rule.slot;
+            let p = rule.process.clone();
+            self.persist_watch_config(format!("Rule '{p}' -> S{s}"), cx);
+        }
+    }
+
+    pub fn cycle_watch_rule_rgb(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let themes = [None, Some("fire"), Some("tracing"), Some("custom"), Some("off")];
+        if let Some(rule) = self.watch_config.rules.get_mut(idx) {
+            let cur = themes
+                .iter()
+                .position(|&t| t == rule.rgb.as_deref())
+                .unwrap_or(0);
+            rule.rgb = themes[(cur + 1) % themes.len()].map(|s| s.to_string());
+            let label = rule.rgb.as_deref().unwrap_or("keep").to_string();
+            let p = rule.process.clone();
+            self.persist_watch_config(format!("Rule '{p}' RGB -> {label}"), cx);
+        }
+    }
+
+    pub fn cycle_watch_rule_library(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let names: Vec<Option<String>> = std::iter::once(None)
+            .chain(self.library_entries.iter().map(|e| Some(e.name.clone())))
+            .collect();
+        if let Some(rule) = self.watch_config.rules.get_mut(idx) {
+            let cur = names
+                .iter()
+                .position(|n| n == &rule.library_profile)
+                .unwrap_or(0);
+            rule.library_profile = names[(cur + 1) % names.len()].clone();
+            let label = rule
+                .library_profile
+                .as_deref()
+                .unwrap_or("slot only")
+                .to_string();
+            let p = rule.process.clone();
+            self.persist_watch_config(format!("Rule '{p}' library -> {label}"), cx);
+        }
+    }
+
+    pub fn toggle_battery_reactive_rgb(&mut self, cx: &mut Context<Self>) {
+        self.watch_config.battery_reactive_rgb = !self.watch_config.battery_reactive_rgb;
+        let on = self.watch_config.battery_reactive_rgb;
+        self.persist_watch_config(
+            if on {
+                format!(
+                    "Battery-Reactive RGB enabled (red alert <= {}%)",
+                    self.watch_config.low_battery_threshold
+                )
+            } else {
+                "Battery-Reactive RGB disabled".to_string()
+            },
+            cx,
+        );
+    }
+
+    pub fn toggle_watch_service(&mut self, cx: &mut Context<Self>) {
+        let target = !self.watch_service_active;
+        // Ensure rules.json exists before enabling
+        let _ = save_watch_config(&self.watch_config);
+        match set_systemd_watch_service(target) {
+            Ok(msg) => {
+                self.watch_service_active = systemd_watch_service_active();
+                self.set_toast(msg, cx);
+            }
+            Err(e) => {
+                self.watch_service_active = systemd_watch_service_active();
+                self.set_toast(e, cx);
+            }
+        }
+    }
+
+    // --- Macro Library helpers ---
+    pub fn save_current_macro_to_library(&mut self, cx: &mut Context<Self>) {
+        let sel = self.selected_macro.min(3);
+        let rec = self.current_slot().macros[sel].clone();
+        match save_macro_json(&rec, sel) {
+            Ok(path) => {
+                self.saved_macros = list_saved_macros();
+                self.set_toast(format!("Exported macro to {}", path.display()), cx);
+            }
+            Err(e) => self.set_toast(e, cx),
+        }
+    }
+
+    pub fn load_macro_into_current(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let sel = self.selected_macro.min(3);
+        match load_macro_json(path) {
+            Ok(mut loaded) => {
+                self.push_undo_snapshot();
+                loaded.offset = (sel * crate::protocol::MACRO_AREA) as u16;
+                let name = if loaded.name.is_empty() {
+                    format!("Macro {}", sel + 1)
+                } else {
+                    loaded.name.clone()
+                };
+                self.current_slot_mut().macros[sel] = loaded;
+                self.selected_macro_step = None;
+                self.mark_dirty(cx);
+                self.set_toast(format!("Imported '{name}' into M{}", sel + 1), cx);
+            }
+            Err(e) => self.set_toast(e, cx),
+        }
+    }
+
+    // --- RGB HEX, Favorites & Rotate helpers ---
+    pub fn start_edit_rgb_hex(&mut self, current_col: u32, cx: &mut Context<Self>) {
+        self.editing_profile_idx = None;
+        self.editing_macro_idx = None;
+        self.editing_watch_rule = false;
+        self.editing_rgb_hex = true;
+        self.rgb_hex_buf = format!("{:06X}", current_col & 0x00FF_FFFF);
+        cx.notify();
+    }
+
+    pub fn commit_rgb_hex(&mut self, cx: &mut Context<Self>) {
+        self.editing_rgb_hex = false;
+        if let Some(col) = parse_hex_color(&self.rgb_hex_buf) {
+            if self.rgb_tab == RgbModeTab::Custom {
+                self.rgb_brush_color = col;
+                self.set_toast(format!("Brush color set to #{col:06X}"), cx);
+                return;
+            }
+            let active = self.config.active_theme;
+            let edit_bg = self.rgb_edit_bg;
+            let s = self.current_slot_mut();
+            match (active, edit_bg) {
+                (LedTheme::Dynamic, false) => s.led_dynamic_color = col,
+                (LedTheme::Dynamic, true) => s.led_dynamic_bg = col,
+                (LedTheme::Hotwheel, false) => s.led_hotwheel_color = col,
+                (LedTheme::Hotwheel, true) => s.led_hotwheel_bg = col,
+                (LedTheme::Custom, _) => self.rgb_brush_color = col,
+                (LedTheme::Off, _) => {
+                    s.led_dynamic_color = col;
+                    self.config.active_theme = LedTheme::Dynamic;
+                }
+            }
+            self.apply_led_now(cx);
+        } else {
+            self.set_toast("Invalid HEX color (use 6 hex digits, e.g. 5AC8FA)", cx);
+        }
+    }
+
+    pub fn toggle_rgb_favorite(&mut self, col: u32, cx: &mut Context<Self>) {
+        let col = col & 0x00FF_FFFF;
+        if let Some(pos) = self.rgb_favorites.iter().position(|&c| c == col) {
+            self.rgb_favorites.remove(pos);
+            let _ = save_rgb_favorites(&self.rgb_favorites);
+            self.set_toast(format!("Removed #{col:06X} from favorites"), cx);
+        } else {
+            if self.rgb_favorites.len() >= 12 {
+                self.rgb_favorites.remove(0);
+            }
+            self.rgb_favorites.push(col);
+            let _ = save_rgb_favorites(&self.rgb_favorites);
+            self.set_toast(format!("Saved #{col:06X} to favorites"), cx);
+        }
+    }
+
+    pub fn rotate_custom_leds(&mut self, dir: i32, cx: &mut Context<Self>) {
+        self.push_undo_snapshot();
+        let leds = &mut self.current_slot_mut().led_custom;
+        if dir > 0 {
+            leds[0..12].rotate_right(1);
+            leds[12..24].rotate_right(1);
+        } else {
+            leds[0..12].rotate_left(1);
+            leds[12..24].rotate_left(1);
+        }
+        self.config.active_theme = LedTheme::Custom;
+        self.rgb_tab = RgbModeTab::Custom;
+        self.apply_led_now(cx);
     }
 
     pub fn set_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
@@ -496,6 +907,25 @@ impl UltimateApp {
 
     pub fn select_profile(&mut self, idx: usize, cx: &mut Context<Self>) {
         let s = idx.min(2);
+        let cur = (self.config.cur_slot as usize).min(2);
+        if self.dirty && !self.auto_apply && s != cur {
+            let confirmed = self
+                .pending_slot_switch
+                .map(|(target, exp)| target == s && Instant::now() <= exp)
+                .unwrap_or(false);
+            if !confirmed {
+                self.pending_slot_switch = Some((s, Instant::now() + Duration::from_secs(5)));
+                self.set_toast(
+                    format!(
+                        "Unsaved changes — click S{} again to switch anyway, or Ctrl+S to Apply",
+                        s + 1
+                    ),
+                    cx,
+                );
+                return;
+            }
+        }
+        self.pending_slot_switch = None;
         self.config.cur_slot = s as u16;
         self.config.slots[s].enabled = true;
         self.selected_macro_step = None;
@@ -753,34 +1183,121 @@ impl UltimateApp {
     }
 
     pub fn sync_to_controller(&mut self, cx: &mut Context<Self>) {
-        let Some(ref mut conn) = self.connection else {
+        if self.syncing {
+            return;
+        }
+        let Some(mut conn) = self.connection.take() else {
             self.set_toast("No hardware connected", cx);
             return;
         };
         if !conn.info.can_write_config {
+            self.connection = Some(conn);
             self.set_toast("Read-only connection mode", cx);
             return;
         }
-        let encoded = self
-            .config
-            .encode_with_size(conn.raw_config.as_deref(), conn.cfg_size);
-        match conn.write_config(&encoded) {
-            Ok(()) => {
-                let macro_res = conn.save_all_macros(&self.config);
-                let _ = conn.set_led_theme(self.config.active_theme);
-                self.dirty = false;
-                match macro_res {
-                    Ok(()) => self.set_toast("All slots & macros synced to flash", cx),
-                    Err(e) => self.set_toast(format!("Config synced; macro warning: {e}"), cx),
+        let cfg_clone = self.config.clone();
+        self.syncing = true;
+        self.auto_apply_deadline = None;
+        self.set_toast("Syncing configuration to flash...", cx);
+
+        cx.spawn(async move |this, cx| {
+            let (conn, result) = cx
+                .background_executor()
+                .spawn(async move {
+                    let encoded =
+                        cfg_clone.encode_with_size(conn.raw_config.as_deref(), conn.cfg_size);
+                    let res = match conn.write_config(&encoded) {
+                        Ok(()) => {
+                            let macro_res = conn.save_all_macros(&cfg_clone);
+                            let _ = conn.set_led_theme(cfg_clone.active_theme);
+                            match macro_res {
+                                Ok(()) => Ok("All slots & macros synced to flash".to_string()),
+                                Err(e) => Ok(format!("Config synced; macro warning: {e}")),
+                            }
+                        }
+                        Err(e) => Err(format!("Sync error: {e}")),
+                    };
+                    (conn, res)
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.connection = Some(conn);
+                app.syncing = false;
+                match result {
+                    Ok(msg) => {
+                        app.dirty = false;
+                        app.set_toast(msg, cx);
+                    }
+                    Err(err) => {
+                        app.set_toast(err, cx);
+                    }
                 }
-            }
-            Err(e) => {
-                self.set_toast(format!("Sync error: {e}"), cx);
-            }
-        }
+            });
+        })
+        .detach();
     }
 
     fn handle_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // Inline RGB HEX editor
+        if self.editing_rgb_hex {
+            let key = event.keystroke.key.as_str();
+            match key {
+                "enter" => self.commit_rgb_hex(cx),
+                "escape" => {
+                    self.editing_rgb_hex = false;
+                    cx.notify();
+                }
+                "backspace" => {
+                    self.rgb_hex_buf.pop();
+                    cx.notify();
+                }
+                _ => {
+                    if let Some(ref ch) = event.keystroke.key_char {
+                        for c in ch.chars() {
+                            if c.is_ascii_hexdigit() && self.rgb_hex_buf.len() < 6 {
+                                self.rgb_hex_buf.push(c.to_ascii_uppercase());
+                            }
+                        }
+                        cx.notify();
+                    }
+                }
+            }
+            return;
+        }
+
+        // Inline Auto-Profile Watch Rule editor
+        if self.editing_watch_rule {
+            let key = event.keystroke.key.as_str();
+            match key {
+                "enter" => {
+                    let proc_name = std::mem::take(&mut self.watch_rule_buf);
+                    self.editing_watch_rule = false;
+                    self.add_watch_rule(proc_name, cx);
+                }
+                "escape" => {
+                    self.editing_watch_rule = false;
+                    self.watch_rule_buf.clear();
+                    cx.notify();
+                }
+                "backspace" => {
+                    self.watch_rule_buf.pop();
+                    cx.notify();
+                }
+                _ => {
+                    if let Some(ref ch) = event.keystroke.key_char {
+                        if self.watch_rule_buf.chars().count() < 32
+                            && !ch.chars().any(|c| c.is_control())
+                        {
+                            self.watch_rule_buf.push_str(ch);
+                            cx.notify();
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
         // Inline profile or macro name editor captures typing
         if self.editing_profile_idx.is_some() || self.editing_macro_idx.is_some() {
             let key = event.keystroke.key.as_str();
@@ -1049,14 +1566,54 @@ impl UltimateApp {
                             .text_size(px(11.0))
                             .font_family(mono_font())
                             .font_weight(FontWeight::BOLD)
-                            .text_color(if self.dirty {
+                            .text_color(if self.syncing || self.dirty {
                                 bg_main()
                             } else {
                                 text_secondary()
                             })
-                            .child(if self.dirty { "Apply (Ctrl+S)" } else { "Synced" })
+                            .child(if self.syncing {
+                                "Syncing..."
+                            } else if self.dirty {
+                                "Apply (Ctrl+S)"
+                            } else {
+                                "Synced"
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sync_to_controller(cx);
+                            })),
+                    )
+                    // Auto-Apply toggle pill
+                    .child(
+                        div()
+                            .id("header-auto-apply")
+                            .h(px(26.0))
+                            .px(px(8.0))
+                            .rounded(px(3.0))
+                            .bg(if self.auto_apply {
+                                accent_blue_dim()
+                            } else {
+                                bg_card()
+                            })
+                            .border_1()
+                            .border_color(if self.auto_apply {
+                                accent_blue()
+                            } else {
+                                border_subtle()
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(accent_blue()))
+                            .flex()
+                            .items_center()
+                            .text_size(px(10.0))
+                            .font_family(mono_font())
+                            .text_color(if self.auto_apply {
+                                accent_blue()
+                            } else {
+                                text_muted()
+                            })
+                            .child(if self.auto_apply { "AUTO: ON" } else { "AUTO" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_auto_apply(cx);
                             })),
                     ),
             )
@@ -1082,13 +1639,44 @@ impl UltimateApp {
                             .child(format!("// {}", self.active_tab.subtitle())),
                     ),
             )
-            // Top-right cluster: Transport + Battery + Rescan
+            // Top-right cluster: Multi-Controller Switcher + Transport + Battery + Rescan
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(6.0))
+                    .when(self.discovered_devices.len() > 1, |el| {
+                        let cur_idx = self
+                            .discovered_devices
+                            .iter()
+                            .position(|d| {
+                                d.hidraw_path.display().to_string() == self.device_info.device_path
+                            })
+                            .unwrap_or(0);
+                        let total = self.discovered_devices.len();
+                        el.child(
+                            div()
+                                .id("toolbar-cycle-dev")
+                                .h(px(26.0))
+                                .px(px(8.0))
+                                .rounded(px(3.0))
+                                .bg(accent_blue_dim())
+                                .border_1()
+                                .border_color(accent_blue())
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .text_size(px(10.0))
+                                .font_family(mono_font())
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(accent_blue())
+                                .child(format!("DEV {}/{total} ⇄", cur_idx + 1))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cycle_discovered_device(cx);
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .h(px(26.0))

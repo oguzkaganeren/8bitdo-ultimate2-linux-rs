@@ -87,9 +87,10 @@ jobs:
           cp target/release/ultimate2-gpui dist/
           cp assets/ultimate2-gpui.desktop dist/
           cp assets/99-8bitdo-ultimate2.rules dist/
+          cp assets/ultimate2-watch.service dist/
           cp assets/icons/32x32.png assets/icons/64x64.png assets/icons/128x128.png assets/icons/256x256.png assets/icons/ultimate2-gpui.svg dist/icons/
           TARBALL="dist/8bitdo-ultimate2-linux-rs-v${VERSION}-linux-x86_64.tar.gz"
-          tar -czf "$TARBALL" -C dist ultimate2-gpui ultimate2-gpui.desktop 99-8bitdo-ultimate2.rules icons
+          tar -czf "$TARBALL" -C dist ultimate2-gpui ultimate2-gpui.desktop 99-8bitdo-ultimate2.rules ultimate2-watch.service icons
           echo "sha256=$(sha256sum "$TARBALL" | cut -d' ' -f1)" >> $GITHUB_OUTPUT
 
           # Build Debian/Ubuntu .deb package
@@ -98,11 +99,13 @@ jobs:
                    "$DEB_ROOT/usr/bin" \
                    "$DEB_ROOT/usr/share/applications" \
                    "$DEB_ROOT/usr/lib/udev/rules.d" \
+                   "$DEB_ROOT/usr/lib/systemd/user" \
                    "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps" \
                    "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps"
           install -Dm755 target/release/ultimate2-gpui "$DEB_ROOT/usr/bin/ultimate2-gpui"
           install -Dm644 assets/ultimate2-gpui.desktop "$DEB_ROOT/usr/share/applications/ultimate2-gpui.desktop"
           install -Dm644 assets/99-8bitdo-ultimate2.rules "$DEB_ROOT/usr/lib/udev/rules.d/99-8bitdo-ultimate2.rules"
+          install -Dm644 assets/ultimate2-watch.service "$DEB_ROOT/usr/lib/systemd/user/ultimate2-watch.service"
           install -Dm644 assets/icons/ultimate2-gpui.svg "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/ultimate2-gpui.svg"
           install -Dm644 assets/icons/256x256.png "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/ultimate2-gpui.png"
           cat > "$DEB_ROOT/DEBIAN/control" <<EOF

@@ -4,10 +4,13 @@
 //! When run with no arguments, the native GPUI desktop interface launches as usual.
 
 use crate::device::{discover_devices, ControllerConnection};
+use crate::presets::{library_dir, load_slot_from_library, sanitize_filename};
 use crate::protocol::{ConfigRecord, LedTheme, ProfileSlot};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
@@ -36,6 +39,9 @@ pub struct WatchRule {
     /// Optional LED theme (`fire`, `tracing`, `custom`, `off`).
     #[serde(default)]
     pub rgb: Option<String>,
+    /// Optional profile name from the local library to flash into `slot` before activating.
+    #[serde(default)]
+    pub library_profile: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +52,12 @@ pub struct WatchConfig {
     /// Optional fallback LED theme when no watched game is running.
     #[serde(default)]
     pub default_rgb: Option<String>,
+    /// Automatically set Fire Ring RGB to red alert when battery drops below threshold.
+    #[serde(default)]
+    pub battery_reactive_rgb: bool,
+    /// Battery percentage threshold for low-battery RGB alert (default 20%).
+    #[serde(default = "default_low_battery_threshold")]
+    pub low_battery_threshold: u8,
     /// Ordered list of game/app matching rules (first match wins).
     #[serde(default)]
     pub rules: Vec<WatchRule>,
@@ -55,26 +67,35 @@ fn default_fallback_slot() -> u8 {
     1
 }
 
+fn default_low_battery_threshold() -> u8 {
+    20
+}
+
 impl Default for WatchConfig {
     fn default() -> Self {
         Self {
             default_slot: 1,
             default_rgb: None,
+            battery_reactive_rgb: false,
+            low_battery_threshold: 20,
             rules: vec![
                 WatchRule {
                     process: "eldenring".to_string(),
                     slot: 1,
                     rgb: Some("fire".to_string()),
+                    library_profile: None,
                 },
                 WatchRule {
                     process: "cyberpunk2077".to_string(),
                     slot: 2,
                     rgb: Some("tracing".to_string()),
+                    library_profile: None,
                 },
                 WatchRule {
                     process: "forza".to_string(),
                     slot: 3,
                     rgb: Some("custom".to_string()),
+                    library_profile: None,
                 },
             ],
         }
@@ -276,6 +297,111 @@ pub fn match_watch_rule<'a>(cfg: &'a WatchConfig, processes: &[String]) -> Optio
         }
     }
     None
+}
+
+pub fn load_or_default_watch_config() -> WatchConfig {
+    let path = default_rules_path();
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_watch_config(cfg: &WatchConfig) -> Result<PathBuf, String> {
+    let path = default_rules_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Create dir failed: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(cfg).map_err(|e| format!("Serialize error: {e}"))?;
+    fs::write(&path, json).map_err(|e| format!("Write error: {e}"))?;
+    Ok(path)
+}
+
+/// Returns deduplicated running process names (filtered to likely user/game processes).
+pub fn list_running_user_processes() -> Vec<String> {
+    let mut set = BTreeSet::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(comm) = fs::read_to_string(entry.path().join("comm")) {
+            let trimmed = comm.trim();
+            if !trimmed.is_empty()
+                && !trimmed.starts_with("kworker")
+                && !trimmed.starts_with("ksoftirq")
+                && !trimmed.starts_with("rcu_")
+                && !trimmed.starts_with("migration")
+                && !trimmed.starts_with("systemd")
+                && trimmed != "ultimate2-gpui"
+            {
+                set.insert(trimmed.to_string());
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
+pub fn systemd_watch_service_active() -> bool {
+    Command::new("systemctl")
+        .args(["--user", "is-active", "--quiet", "ultimate2-watch.service"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+pub fn set_systemd_watch_service(enable: bool) -> Result<String, String> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME not set".to_string())?;
+    let unit_dir = home.join(".config/systemd/user");
+    let unit_path = unit_dir.join("ultimate2-watch.service");
+
+    if enable {
+        fs::create_dir_all(&unit_dir).map_err(|e| format!("mkdir failed: {e}"))?;
+        let exe = std::env::current_exe()
+            .unwrap_or_else(|_| PathBuf::from("/usr/bin/ultimate2-gpui"));
+        let unit = format!(
+            "[Unit]\n\
+             Description=8BitDo Ultimate 2 Auto-Profile Watcher\n\
+             After=graphical-session.target\n\n\
+             [Service]\n\
+             Type=simple\n\
+             ExecStart={} --watch\n\
+             Restart=on-failure\n\
+             RestartSec=3\n\n\
+             [Install]\n\
+             WantedBy=default.target\n",
+            exe.display()
+        );
+        fs::write(&unit_path, unit).map_err(|e| format!("Write unit failed: {e}"))?;
+        let _ = Command::new("systemctl")
+            .args(["--user", "daemon-reload"])
+            .status();
+        let st = Command::new("systemctl")
+            .args(["--user", "enable", "--now", "ultimate2-watch.service"])
+            .status()
+            .map_err(|e| format!("systemctl failed: {e}"))?;
+        if st.success() {
+            Ok("Auto-profile systemd service enabled & started".to_string())
+        } else {
+            Err("systemctl --user enable failed (is systemd user session running?)".to_string())
+        }
+    } else {
+        let st = Command::new("systemctl")
+            .args(["--user", "disable", "--now", "ultimate2-watch.service"])
+            .status()
+            .map_err(|e| format!("systemctl failed: {e}"))?;
+        if st.success() {
+            Ok("Auto-profile systemd service stopped & disabled".to_string())
+        } else {
+            Err("systemctl --user disable failed".to_string())
+        }
+    }
 }
 
 fn load_watch_config(path: &Path) -> Result<WatchConfig, String> {
@@ -664,7 +790,8 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
     );
 
     let mut conn: Option<ControllerConnection> = ControllerConnection::auto_connect();
-    let mut last_applied: Option<(usize, Option<LedTheme>)> = None;
+    let mut last_applied: Option<(usize, Option<LedTheme>, Option<String>)> = None;
+    let mut low_bat_rgb_active = false;
 
     loop {
         if let Some(ref mut c) = conn {
@@ -672,20 +799,27 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
                 eprintln!("[watch] Controller disconnected; waiting for reconnect...");
                 conn = None;
                 last_applied = None;
+                low_bat_rgb_active = false;
             }
         } else {
             conn = ControllerConnection::auto_connect();
             if let Some(ref c) = conn {
-                println!("[watch] Connected to {} ({})", c.info.model_name, c.info.transport.short_label());
+                println!(
+                    "[watch] Connected to {} ({})",
+                    c.info.model_name,
+                    c.info.transport.short_label()
+                );
             }
         }
 
         if let Some(ref mut c) = conn {
             let procs = read_running_process_strings();
-            let (target_slot, target_rgb, reason) = match match_watch_rule(&cfg, &procs) {
+            let (target_slot, target_rgb, target_lib, reason) = match match_watch_rule(&cfg, &procs)
+            {
                 Some(rule) => (
                     rule.slot.saturating_sub(1).min(2) as usize,
                     rule.rgb.as_deref().and_then(|r| parse_rgb_theme(r).ok()),
+                    rule.library_profile.clone(),
                     format!("matched '{}'", rule.process),
                 ),
                 None => (
@@ -693,23 +827,72 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
                     cfg.default_rgb
                         .as_deref()
                         .and_then(|r| parse_rgb_theme(r).ok()),
+                    None,
                     "default".to_string(),
                 ),
             };
 
-            let desired = (target_slot, target_rgb);
-            if last_applied != Some(desired) && c.switch_profile(target_slot).is_ok() {
-                if let Some(theme) = target_rgb {
-                    let _ = c.set_led_theme(theme);
+            let desired = (target_slot, target_rgb, target_lib.clone());
+            if last_applied != Some(desired.clone()) {
+                // If rule specifies a local library profile, flash it into target_slot first.
+                if let Some(ref lib_name) = target_lib {
+                    let lib_path = library_dir().join(format!("{}.json", sanitize_filename(lib_name)));
+                    if let Ok(profile) = load_slot_from_library(&lib_path) {
+                        if let Some(raw) = c.read_config() {
+                            if let Some(mut rec) = ConfigRecord::decode(&raw) {
+                                rec.slots[target_slot] = profile;
+                                rec.cur_slot = target_slot as u16;
+                                let encoded = rec.encode_with_size(Some(&raw), c.cfg_size);
+                                let _ = c.write_config(&encoded);
+                                let _ = c.save_all_macros(&rec);
+                            }
+                        }
+                    }
                 }
-                println!(
-                    "[watch] Switched to S{}{} ({reason})",
-                    target_slot + 1,
-                    target_rgb
-                        .map(|t| format!(" + RGB {}", t.label()))
-                        .unwrap_or_default()
-                );
-                last_applied = Some(desired);
+                if c.switch_profile(target_slot).is_ok() {
+                    if let Some(theme) = target_rgb {
+                        let _ = c.set_led_theme(theme);
+                    }
+                    println!(
+                        "[watch] Switched to S{}{}{} ({reason})",
+                        target_slot + 1,
+                        target_lib
+                            .as_ref()
+                            .map(|l| format!(" [lib:{l}]"))
+                            .unwrap_or_default(),
+                        target_rgb
+                            .map(|t| format!(" + RGB {}", t.label()))
+                            .unwrap_or_default()
+                    );
+                    last_applied = Some(desired);
+                }
+            }
+
+            // Optional battery-reactive RGB alert
+            if cfg.battery_reactive_rgb {
+                if let Some(bat) = c.refresh_battery() {
+                    let thresh = cfg.low_battery_threshold.clamp(5, 50);
+                    if bat <= thresh && !low_bat_rgb_active {
+                        let _ = c.apply_led_config(
+                            target_slot,
+                            LedTheme::Dynamic,
+                            0x00FF_2222,
+                            0x0033_0000,
+                            0x00FF_2222,
+                            0x0033_0000,
+                            8,
+                            &[0x00FF_2222; 24],
+                        );
+                        low_bat_rgb_active = true;
+                        println!("[watch] Battery low ({bat}% <= {thresh}%) — set RGB alert red");
+                    } else if bat > thresh.saturating_add(5) && low_bat_rgb_active {
+                        low_bat_rgb_active = false;
+                        if let Some(theme) = target_rgb {
+                            let _ = c.set_led_theme(theme);
+                        }
+                        println!("[watch] Battery recovered ({bat}%) — cleared RGB alert");
+                    }
+                }
             }
         }
 
@@ -777,5 +960,26 @@ mod tests {
 
         let none = match_watch_rule(&cfg, &["bash".to_string(), "firefox".to_string()]);
         assert!(none.is_none());
+    }
+
+    #[test]
+    fn watch_config_roundtrip_with_library_and_battery_rgb() {
+        let cfg = WatchConfig {
+            default_slot: 2,
+            default_rgb: Some("fire".to_string()),
+            battery_reactive_rgb: true,
+            low_battery_threshold: 18,
+            rules: vec![WatchRule {
+                process: "hollowknight".to_string(),
+                slot: 3,
+                rgb: Some("custom".to_string()),
+                library_profile: Some("Fighting".to_string()),
+            }],
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        let decoded: WatchConfig = serde_json::from_str(&json).unwrap();
+        assert!(decoded.battery_reactive_rgb);
+        assert_eq!(decoded.low_battery_threshold, 18);
+        assert_eq!(decoded.rules[0].library_profile.as_deref(), Some("Fighting"));
     }
 }
