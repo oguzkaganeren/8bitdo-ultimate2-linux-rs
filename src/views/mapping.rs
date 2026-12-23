@@ -66,12 +66,9 @@ const BACK_CALLOUTS: &[CalloutSpec] = &[
     CalloutSpec { idx: 18, phys: "PR", pill_y: 270.0, target_x: 568.0, target_y: 210.0, is_left: false, route: RouteStyle::Standard(716.0) },
 ];
 
-/// Evaluates a cubic Bézier curve into smooth polyline segments.
-#[allow(clippy::too_many_arguments)]
-fn append_cubic(
-    pb: &mut PathBuilder,
-    ox: f32,
-    oy: f32,
+/// Samples a cubic Bézier curve into an existing polyline point list.
+fn sample_cubic(
+    pts: &mut Vec<(f32, f32)>,
     p0: (f32, f32),
     c1: (f32, f32),
     c2: (f32, f32),
@@ -91,40 +88,194 @@ fn append_cubic(
             + 3.0 * mt2 * t * c1.1
             + 3.0 * mt * t2 * c2.1
             + t2 * t * p3.1;
+        pts.push((x, y));
+    }
+}
+
+/// Samples a straight line segment into evenly spaced points so traveling edge glow moves at uniform speed.
+fn sample_line(pts: &mut Vec<(f32, f32)>, p0: (f32, f32), p1: (f32, f32), steps: usize) {
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        pts.push((p0.0 + (p1.0 - p0.0) * t, p0.1 + (p1.1 - p0.1) * t));
+    }
+}
+
+/// Evaluates a cubic Bézier curve into smooth polyline segments.
+#[allow(clippy::too_many_arguments)]
+fn append_cubic(
+    pb: &mut PathBuilder,
+    ox: f32,
+    oy: f32,
+    p0: (f32, f32),
+    c1: (f32, f32),
+    c2: (f32, f32),
+    p3: (f32, f32),
+    steps: usize,
+) {
+    let mut pts = Vec::with_capacity(steps);
+    sample_cubic(&mut pts, p0, c1, c2, p3, steps);
+    for (x, y) in pts {
         pb.line_to(point(px(ox + x), px(oy + y)));
     }
 }
 
-fn build_controller_silhouette(ox: f32, oy: f32, is_fill: bool) -> Option<Path> {
-    let mut pb = if is_fill {
-        PathBuilder::fill()
-    } else {
-        PathBuilder::stroke(px(1.4))
-    };
-
-    // Ergonomic 8BitDo Ultimate 2 silhouette centered at x = 450, body top at y = 78
+/// Returns the ordered closed perimeter points of the 8BitDo Ultimate 2 silhouette.
+fn sample_controller_perimeter() -> Vec<(f32, f32)> {
+    let mut pts = Vec::with_capacity(180);
     let start = (382.0, 78.0);
-    pb.move_to(point(px(ox + start.0), px(oy + start.1)));
-    pb.line_to(point(px(ox + 518.0), px(oy + 78.0)));
-    append_cubic(&mut pb, ox, oy, (518.0, 78.0), (558.0, 78.0), (586.0, 88.0), (604.0, 116.0), 16);
-    append_cubic(&mut pb, ox, oy, (604.0, 116.0), (622.0, 148.0), (632.0, 206.0), (624.0, 262.0), 16);
-    append_cubic(&mut pb, ox, oy, (624.0, 262.0), (620.0, 292.0), (596.0, 308.0), (572.0, 300.0), 14);
-    append_cubic(&mut pb, ox, oy, (572.0, 300.0), (550.0, 292.0), (532.0, 252.0), (512.0, 238.0), 16);
-    pb.line_to(point(px(ox + 388.0), px(oy + 238.0)));
-    append_cubic(&mut pb, ox, oy, (388.0, 238.0), (368.0, 252.0), (350.0, 292.0), (328.0, 300.0), 16);
-    append_cubic(&mut pb, ox, oy, (328.0, 300.0), (304.0, 308.0), (280.0, 292.0), (276.0, 262.0), 14);
-    append_cubic(&mut pb, ox, oy, (276.0, 262.0), (268.0, 206.0), (278.0, 148.0), (296.0, 116.0), 16);
-    append_cubic(&mut pb, ox, oy, (296.0, 116.0), (314.0, 88.0), (342.0, 78.0), start, 16);
+    pts.push(start);
+    sample_line(&mut pts, start, (518.0, 78.0), 16);
+    sample_cubic(&mut pts, (518.0, 78.0), (558.0, 78.0), (586.0, 88.0), (604.0, 116.0), 16);
+    sample_cubic(&mut pts, (604.0, 116.0), (622.0, 148.0), (632.0, 206.0), (624.0, 262.0), 18);
+    sample_cubic(&mut pts, (624.0, 262.0), (620.0, 292.0), (596.0, 308.0), (572.0, 300.0), 14);
+    sample_cubic(&mut pts, (572.0, 300.0), (550.0, 292.0), (532.0, 252.0), (512.0, 238.0), 16);
+    sample_line(&mut pts, (512.0, 238.0), (388.0, 238.0), 16);
+    sample_cubic(&mut pts, (388.0, 238.0), (368.0, 252.0), (350.0, 292.0), (328.0, 300.0), 16);
+    sample_cubic(&mut pts, (328.0, 300.0), (304.0, 308.0), (280.0, 292.0), (276.0, 262.0), 14);
+    sample_cubic(&mut pts, (276.0, 262.0), (268.0, 206.0), (278.0, 148.0), (296.0, 116.0), 18);
+    sample_cubic(&mut pts, (296.0, 116.0), (314.0, 88.0), (342.0, 78.0), start, 16);
+    pts
+}
+
+fn build_controller_path_from_pts(
+    ox: f32,
+    oy: f32,
+    pts: &[(f32, f32)],
+    stroke_width: Option<f32>,
+) -> Option<Path> {
+    if pts.len() < 3 {
+        return None;
+    }
+    let mut pb = match stroke_width {
+        Some(w) => PathBuilder::stroke(px(w)),
+        None => PathBuilder::fill(),
+    };
+    pb.move_to(point(px(ox + pts[0].0), px(oy + pts[0].1)));
+    for &(x, y) in &pts[1..] {
+        pb.line_to(point(px(ox + x), px(oy + y)));
+    }
     pb.close();
     pb.build().ok()
 }
 
+/// Paints a soft breathing ambient underglow behind the controller chassis.
+fn paint_controller_underglow(
+    window: &mut Window,
+    ox: f32,
+    oy: f32,
+    glow_phase: f32,
+    glow_hex: u32,
+) {
+    let breath = 0.86 + 0.14 * (glow_phase * std::f32::consts::TAU).sin();
+    for ring in (1..=6).rev() {
+        let frac = ring as f32 / 6.0;
+        let rx = 205.0 * frac;
+        let ry = 128.0 * frac;
+        let falloff = (1.0 - frac * 0.82).powf(2.0);
+        let alpha = (24.0 * falloff * breath).round().clamp(1.0, 255.0) as u8;
+        let mut pb = PathBuilder::fill();
+        let segs = 36;
+        for i in 0..=segs {
+            let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+            let pt = point(px(ox + CX + a.cos() * rx), px(oy + 190.0 + a.sin() * ry));
+            if i == 0 {
+                pb.move_to(pt);
+            } else {
+                pb.line_to(pt);
+            }
+        }
+        pb.close();
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, rgba_with_alpha(glow_hex, alpha));
+        }
+    }
+}
+
+/// Paints a continuous neon rim halo and two opposing animated linear glow streaks along the controller perimeter.
+fn paint_controller_edge_glow(
+    window: &mut Window,
+    ox: f32,
+    oy: f32,
+    pts: &[(f32, f32)],
+    glow_phase: f32,
+    glow_hex: u32,
+) {
+    // 1. Continuous soft neon outer bloom along the full controller silhouette
+    for &(w, alpha) in &[(9.5f32, 14u8), (5.2, 26u8), (2.6, 46u8)] {
+        if let Some(p) = build_controller_path_from_pts(ox, oy, pts, Some(w)) {
+            window.paint_path(p, rgba_with_alpha(glow_hex, alpha));
+        }
+    }
+
+    // 3. Two opposing animated linear light streaks ("çizgisel parlama") gliding along the outline
+    let n = pts.len();
+    if n < 8 {
+        return;
+    }
+    let streak_len = (n as f32 * 0.24).round() as usize;
+    let streak_len = streak_len.clamp(8, n / 2);
+
+    for head_offset in [0.0f32, 0.5f32] {
+        let head_f = ((glow_phase + head_offset) % 1.0) * n as f32;
+        let head_idx = head_f.floor() as usize % n;
+
+        // Paint short overlapping segments from tail -> head with increasing intensity
+        for step in 0..streak_len {
+            let t = (step as f32 + 1.0) / streak_len as f32; // 0 = tail, 1 = bright leading edge
+            // Smooth cubic ease-in for comet tail with a crisp bright tip
+            let intensity = if t > 0.88 {
+                let tip = (1.0 - t) / 0.12;
+                0.78 + 0.22 * tip
+            } else {
+                (t / 0.88).powf(2.2)
+            };
+
+            let idx_a = (head_idx + n - streak_len + step) % n;
+            let idx_b = (idx_a + 1) % n;
+            let p_a = point(px(ox + pts[idx_a].0), px(oy + pts[idx_a].1));
+            let p_b = point(px(ox + pts[idx_b].0), px(oy + pts[idx_b].1));
+
+            // Outer bloom stroke
+            let bloom_a = (56.0 * intensity).round().clamp(0.0, 255.0) as u8;
+            if bloom_a >= 2 {
+                let mut pb = PathBuilder::stroke(px(7.0));
+                pb.move_to(p_a);
+                pb.line_to(p_b);
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, rgba_with_alpha(glow_hex, bloom_a));
+                }
+            }
+
+            // Mid vibrant neon stroke
+            let mid_a = (165.0 * intensity).round().clamp(0.0, 255.0) as u8;
+            if mid_a >= 3 {
+                let mut pb = PathBuilder::stroke(px(2.8));
+                pb.move_to(p_a);
+                pb.line_to(p_b);
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, rgba_with_alpha(glow_hex, mid_a));
+                }
+            }
+
+            // Razor-sharp white-cyan specular core
+            let core_a = (220.0 * intensity * intensity).round().clamp(0.0, 255.0) as u8;
+            if core_a >= 6 {
+                let mut pb = PathBuilder::stroke(px(1.35));
+                pb.move_to(p_a);
+                pb.line_to(p_b);
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, rgba_with_alpha(0xe6f8ff, core_a));
+                }
+            }
+        }
+    }
+}
+
 /// Separate upper trigger paddle (LT / RT) protruding above the bumper.
-fn build_trigger_cap(ox: f32, oy: f32, left: bool, is_fill: bool) -> Option<Path> {
-    let mut pb = if is_fill {
-        PathBuilder::fill()
-    } else {
-        PathBuilder::stroke(px(1.25))
+fn build_trigger_cap(ox: f32, oy: f32, left: bool, stroke_width: Option<f32>) -> Option<Path> {
+    let mut pb = match stroke_width {
+        Some(w) => PathBuilder::stroke(px(w)),
+        None => PathBuilder::fill(),
     };
     if left {
         pb.move_to(point(px(ox + 314.0), px(oy + 62.0)));
@@ -142,11 +293,10 @@ fn build_trigger_cap(ox: f32, oy: f32, left: bool, is_fill: bool) -> Option<Path
 }
 
 /// Separate shoulder bumper strip (LB / RB) seated directly against the controller body.
-fn build_bumper_cap(ox: f32, oy: f32, left: bool, is_fill: bool) -> Option<Path> {
-    let mut pb = if is_fill {
-        PathBuilder::fill()
-    } else {
-        PathBuilder::stroke(px(1.25))
+fn build_bumper_cap(ox: f32, oy: f32, left: bool, stroke_width: Option<f32>) -> Option<Path> {
+    let mut pb = match stroke_width {
+        Some(w) => PathBuilder::stroke(px(w)),
+        None => PathBuilder::fill(),
     };
     if left {
         pb.move_to(point(px(ox + 298.0), px(oy + 96.0)));
@@ -541,6 +691,12 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
     };
     let live = app.live_state.clone().unwrap_or_default();
     let ring_color = slot.led_dynamic_color;
+    let glow_hex = if (ring_color & 0x00FF_FFFF) == 0 {
+        0x5ac8fa
+    } else {
+        ring_color & 0x00FF_FFFF
+    };
+    let glow_phase = app.glow_phase;
     let current_code = slot.mappings[sel];
     let sel_name = PHYSICAL_BUTTONS.get(sel).copied().unwrap_or("Button");
     let is_xinput = matches!(
@@ -574,13 +730,39 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         move |bounds, (), window, _| {
             let ox = f32::from(bounds.origin.x);
             let oy = f32::from(bounds.origin.y);
+            let body_pts = sample_controller_perimeter();
 
-            // 1A. Distinct upper Triggers (LT / RT)
+            // 0. Subtle tactical HUD corner brackets on the stage
+            let bracket_color = rgba_with_alpha(glow_hex, 42);
+            let b_len = 14.0f32;
+            for &(cx_b, cy_b, dx, dy) in &[
+                (4.0, 4.0, 1.0, 1.0),
+                (STAGE_W - 4.0, 4.0, -1.0, 1.0),
+                (4.0, STAGE_H - 4.0, 1.0, -1.0),
+                (STAGE_W - 4.0, STAGE_H - 4.0, -1.0, -1.0),
+            ] {
+                let mut pb = PathBuilder::stroke(px(1.25));
+                pb.move_to(point(px(ox + cx_b + dx * b_len), px(oy + cy_b)));
+                pb.line_to(point(px(ox + cx_b), px(oy + cy_b)));
+                pb.line_to(point(px(ox + cx_b), px(oy + cy_b + dy * b_len)));
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, bracket_color);
+                }
+            }
+
+            // 0B. Soft breathing ambient underglow radiating behind the controller
+            paint_controller_underglow(window, ox, oy, glow_phase, glow_hex);
+
+            // 1A. Distinct upper Triggers (LT / RT) with subtle neon edge rim
             for (is_left, pressed, selected) in [
                 (true, lt_pressed, lt_selected),
                 (false, rt_pressed, rt_selected),
             ] {
-                if let Some(p) = build_trigger_cap(ox, oy, is_left, true) {
+                let rim_alpha = if pressed || selected { 72u8 } else { 24u8 };
+                if let Some(p) = build_trigger_cap(ox, oy, is_left, Some(4.0)) {
+                    window.paint_path(p, rgba_with_alpha(glow_hex, rim_alpha));
+                }
+                if let Some(p) = build_trigger_cap(ox, oy, is_left, None) {
                     window.paint_path(
                         p,
                         if pressed {
@@ -592,36 +774,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                         },
                     );
                 }
-                if let Some(p) = build_trigger_cap(ox, oy, is_left, false) {
-                    window.paint_path(
-                        p,
-                        if pressed || selected {
-                            accent_blue()
-                        } else {
-                            border_controller()
-                        },
-                    );
-                }
-            }
-
-            // 1B. Distinct lower Bumpers (LB / RB)
-            for (is_left, pressed, selected) in [
-                (true, lb_pressed, lb_selected),
-                (false, rb_pressed, rb_selected),
-            ] {
-                if let Some(p) = build_bumper_cap(ox, oy, is_left, true) {
-                    window.paint_path(
-                        p,
-                        if pressed {
-                            accent_blue()
-                        } else if selected {
-                            rgb(0x162b3d)
-                        } else {
-                            bg_control()
-                        },
-                    );
-                }
-                if let Some(p) = build_bumper_cap(ox, oy, is_left, false) {
+                if let Some(p) = build_trigger_cap(ox, oy, is_left, Some(1.3)) {
                     window.paint_path(
                         p,
                         if pressed || selected {
@@ -633,20 +786,55 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 }
             }
 
-            // 2. Smooth ergonomic 8BitDo Ultimate 2 wireframe body
-            if let Some(body_fill) = build_controller_silhouette(ox, oy, true) {
-                window.paint_path(body_fill, bg_controller());
-            }
-            if let Some(body_stroke) = build_controller_silhouette(ox, oy, false) {
-                window.paint_path(body_stroke, border_controller_bright());
+            // 1B. Distinct lower Bumpers (LB / RB) with subtle neon edge rim
+            for (is_left, pressed, selected) in [
+                (true, lb_pressed, lb_selected),
+                (false, rb_pressed, rb_selected),
+            ] {
+                let rim_alpha = if pressed || selected { 80u8 } else { 28u8 };
+                if let Some(p) = build_bumper_cap(ox, oy, is_left, Some(4.2)) {
+                    window.paint_path(p, rgba_with_alpha(glow_hex, rim_alpha));
+                }
+                if let Some(p) = build_bumper_cap(ox, oy, is_left, None) {
+                    window.paint_path(
+                        p,
+                        if pressed {
+                            accent_blue()
+                        } else if selected {
+                            rgb(0x162b3d)
+                        } else {
+                            bg_control()
+                        },
+                    );
+                }
+                if let Some(p) = build_bumper_cap(ox, oy, is_left, Some(1.3)) {
+                    window.paint_path(
+                        p,
+                        if pressed || selected {
+                            accent_blue()
+                        } else {
+                            border_controller_bright()
+                        },
+                    );
+                }
             }
 
-            // 3. Subtle CAD grip contour seams
+            // 2. Smooth ergonomic 8BitDo Ultimate 2 wireframe body + ambient glow + animated linear edge shine
+            if let Some(body_fill) = build_controller_path_from_pts(ox, oy, &body_pts, None) {
+                window.paint_path(body_fill, bg_controller());
+            }
+            paint_controller_edge_glow(window, ox, oy, &body_pts, glow_phase, glow_hex);
+            if let Some(body_stroke) = build_controller_path_from_pts(ox, oy, &body_pts, Some(1.35))
+            {
+                window.paint_path(body_stroke, rgba_with_alpha(0x88b4d8, 170));
+            }
+
+            // 3. Subtle CAD grip contour seams with faint glow accent
             if let Some(lc) = build_grip_seam(ox, oy, true) {
-                window.paint_path(lc, border_subtle());
+                window.paint_path(lc, rgba_with_alpha(glow_hex, 38));
             }
             if let Some(rc) = build_grip_seam(ox, oy, false) {
-                window.paint_path(rc, border_subtle());
+                window.paint_path(rc, rgba_with_alpha(glow_hex, 38));
             }
 
             // 4. Orthogonal 1px leader lines (inactive first, active on top)
@@ -657,6 +845,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
             }
             for (spec, is_sel, is_press) in &leader_lines {
                 if *is_sel || *is_press {
+                    paint_orthogonal_line(window, ox, oy, spec, rgba_with_alpha(glow_hex, 70), 4.0);
                     paint_orthogonal_line(window, ox, oy, spec, accent_blue(), 1.5);
                 }
             }
@@ -1295,16 +1484,36 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         .child(
             div()
                 .w_full()
+                .relative()
+                .overflow_hidden()
                 .py(px(12.0))
                 .px(px(16.0))
                 .rounded(px(4.0))
-                .bg(bg_card())
+                .bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(rgba(0x10192be0), 0.0),
+                    linear_color_stop(rgba(0x0a101ce0), 1.0),
+                ))
                 .border_1()
-                .border_color(border_subtle())
+                .border_color(rgba_with_alpha(glow_hex, 52))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(8.0))
+                // Top glowing hairline accent bar
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(0.0))
+                        .left(px(0.0))
+                        .w_full()
+                        .h(px(1.5))
+                        .bg(linear_gradient(
+                            90.0,
+                            linear_color_stop(rgba_with_alpha(glow_hex, 12), 0.0),
+                            linear_color_stop(rgba_with_alpha(glow_hex, 140), 0.5),
+                        )),
+                )
                 .child(stage)
                 .child(
                     div()

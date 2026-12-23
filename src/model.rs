@@ -22,14 +22,14 @@ pub fn bg_sidebar() -> Rgba {
     rgb(0x0f141d)
 }
 
-/// Technical bento card / panel surface (`#0F141D`).
+/// Technical bento card / panel surface (subtle translucent dark slate).
 pub fn bg_card() -> Rgba {
-    rgb(0x0f141d)
+    rgba(0x0d1320d8)
 }
 
-/// Hover / active recessed surface (`#1A2332`).
+/// Hover / active recessed surface.
 pub fn bg_card_hover() -> Rgba {
-    rgb(0x1a2332)
+    rgba(0x162135e6)
 }
 
 /// Inputs / pills / keycaps (`#151C28`).
@@ -122,6 +122,11 @@ pub fn text_muted() -> Rgba {
 
 pub fn rgb_u32(c: u32) -> Rgba {
     rgb(c & 0x00FF_FFFF)
+}
+
+/// Builds an `Rgba` from a `0xRRGGBB` hex color and an `0..=255` alpha byte.
+pub fn rgba_with_alpha(c: u32, alpha: u8) -> Rgba {
+    rgba(((c & 0x00FF_FFFF) << 8) | (alpha as u32))
 }
 
 /// Monospace family used for technical values (`FW 1.10`, `PID 6012`, `88%`, `1000 Hz`, coords).

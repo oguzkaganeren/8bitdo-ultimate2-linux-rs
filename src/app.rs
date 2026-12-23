@@ -64,6 +64,7 @@ pub struct UltimateApp {
     pub rs_trail: VecDeque<(f32, f32)>,
     pub ls_outer_samples: Vec<f32>,
     pub rs_outer_samples: Vec<f32>,
+    pub glow_phase: f32,
 }
 
 const RIGHT_PRIMARY_TABS: [(AppTab, &str); 4] = [
@@ -155,6 +156,7 @@ impl UltimateApp {
             rs_trail: VecDeque::with_capacity(180),
             ls_outer_samples: Vec::with_capacity(256),
             rs_outer_samples: Vec::with_capacity(256),
+            glow_phase: 0.0,
         };
         app.try_auto_connect(cx);
         app.start_input_loop(cx);
@@ -171,6 +173,12 @@ impl UltimateApp {
                 let keep_going = this.update(cx, |app, cx| {
                     ticks = ticks.wrapping_add(1);
                     let mut needs_notify = false;
+
+                    // Smooth ~30fps linear edge glow phase for the gamepad stage
+                    if ticks.is_multiple_of(2) && app.active_tab == AppTab::Mapping {
+                        app.glow_phase = (app.glow_phase + 0.0045) % 1.0;
+                        needs_notify = true;
+                    }
 
                     // Auto-dismiss expired toast banner
                     if let Some(exp) = app.toast_expires_at {
@@ -1215,6 +1223,167 @@ impl UltimateApp {
             )
     }
 
+    /// Layered gaming-themed ambient gradient & tactical cyber-grid backdrop.
+    fn render_gaming_backdrop(&self) -> impl IntoElement {
+        let accent_hex = {
+            let c = self.current_slot().led_dynamic_color & 0x00FF_FFFF;
+            if c == 0 {
+                0x5ac8fa
+            } else {
+                c
+            }
+        };
+
+        div()
+            .absolute()
+            .inset_0()
+            .size_full()
+            .overflow_hidden()
+            // Layer 1: Deep midnight-navy to obsidian diagonal gradient
+            .bg(linear_gradient(
+                145.0,
+                linear_color_stop(rgb(0x0b1222), 0.0),
+                linear_color_stop(rgb(0x06080f), 1.0),
+            ))
+            // Layer 2: Subtle cyber-cyan to gaming-violet cross-gradient sheen
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .bg(linear_gradient(
+                        38.0,
+                        linear_color_stop(rgba(0x132c4740), 0.0),
+                        linear_color_stop(rgba(0x28134538), 1.0),
+                    )),
+            )
+            // Layer 3: Canvas with ambient radial spotlights, tactical grid & corner HUD accents
+            .child(
+                canvas(
+                    move |_bounds, _, _| (),
+                    move |bounds, (), window, _| {
+                        let ox = f32::from(bounds.origin.x);
+                        let oy = f32::from(bounds.origin.y);
+                        let w = f32::from(bounds.size.width).max(1.0);
+                        let h = f32::from(bounds.size.height).max(1.0);
+
+                        let paint_soft_glow =
+                            |window: &mut Window,
+                             cx: f32,
+                             cy: f32,
+                             rx: f32,
+                             ry: f32,
+                             color_hex: u32,
+                             peak_alpha: u8,
+                             rings: usize| {
+                                for r_idx in (1..=rings).rev() {
+                                    let frac = r_idx as f32 / rings as f32;
+                                    let falloff = (1.0 - frac * 0.85).powf(2.0);
+                                    let a = ((peak_alpha as f32) * falloff).round().clamp(1.0, 255.0)
+                                        as u8;
+                                    let cur_rx = rx * frac;
+                                    let cur_ry = ry * frac;
+                                    let mut pb = PathBuilder::fill();
+                                    let segs = 36;
+                                    for i in 0..=segs {
+                                        let ang = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                                        let px_pt = ox + cx + ang.cos() * cur_rx;
+                                        let py_pt = oy + cy + ang.sin() * cur_ry;
+                                        if i == 0 {
+                                            pb.move_to(point(px(px_pt), px(py_pt)));
+                                        } else {
+                                            pb.line_to(point(px(px_pt), px(py_pt)));
+                                        }
+                                    }
+                                    pb.close();
+                                    if let Ok(path) = pb.build() {
+                                        window.paint_path(path, rgba_with_alpha(color_hex, a));
+                                    }
+                                }
+                            };
+
+                        // Ambient gaming spotlights
+                        // 1. Top-center ice-blue/accent hero glow behind controller stage
+                        paint_soft_glow(window, w * 0.50, h * 0.24, w * 0.42, h * 0.34, accent_hex, 18, 8);
+                        // 2. Bottom-right electric violet gaming atmosphere
+                        paint_soft_glow(window, w * 0.86, h * 0.84, w * 0.34, h * 0.36, 0x7c3aed, 16, 7);
+                        // 3. Bottom-left deep sapphire aura
+                        paint_soft_glow(window, w * 0.12, h * 0.80, w * 0.30, h * 0.34, 0x1d4ed8, 15, 7);
+
+                        // Subtle tactical grid lines
+                        let step = 40.0f32;
+                        let grid_color = rgba(0x5ac8fa09);
+                        let mut x = step;
+                        while x < w {
+                            let mut pb = PathBuilder::stroke(px(1.0));
+                            pb.move_to(point(px(ox + x), px(oy)));
+                            pb.line_to(point(px(ox + x), px(oy + h)));
+                            if let Ok(path) = pb.build() {
+                                window.paint_path(path, grid_color);
+                            }
+                            x += step;
+                        }
+                        let mut y = step;
+                        while y < h {
+                            let mut pb = PathBuilder::stroke(px(1.0));
+                            pb.move_to(point(px(ox), px(oy + y)));
+                            pb.line_to(point(px(ox + w), px(oy + y)));
+                            if let Ok(path) = pb.build() {
+                                window.paint_path(path, grid_color);
+                            }
+                            y += step;
+                        }
+
+                        // Subtle crosshair ticks at every 3rd grid intersection
+                        let cross_step = step * 3.0;
+                        let cross_color = rgba(0x5ac8fa18);
+                        let mut gx = cross_step;
+                        while gx < w {
+                            let mut gy = cross_step;
+                            while gy < h {
+                                let mut pb = PathBuilder::stroke(px(1.0));
+                                pb.move_to(point(px(ox + gx - 3.0), px(oy + gy)));
+                                pb.line_to(point(px(ox + gx + 3.0), px(oy + gy)));
+                                if let Ok(path) = pb.build() {
+                                    window.paint_path(path, cross_color);
+                                }
+                                let mut pb2 = PathBuilder::stroke(px(1.0));
+                                pb2.move_to(point(px(ox + gx), px(oy + gy - 3.0)));
+                                pb2.line_to(point(px(ox + gx), px(oy + gy + 3.0)));
+                                if let Ok(path) = pb2.build() {
+                                    window.paint_path(path, cross_color);
+                                }
+                                gy += cross_step;
+                            }
+                            gx += cross_step;
+                        }
+
+                        // Subtle diagonal tech accent lines in top-right and bottom-left
+                        let diag_color = rgba(0x5ac8fa12);
+                        for i in 0..3 {
+                            let off = i as f32 * 18.0;
+                            let mut pb = PathBuilder::stroke(px(1.0));
+                            pb.move_to(point(px(ox + w - 160.0 + off), px(oy)));
+                            pb.line_to(point(px(ox + w), px(oy + 160.0 - off)));
+                            if let Ok(path) = pb.build() {
+                                window.paint_path(path, diag_color);
+                            }
+
+                            let mut pb2 = PathBuilder::stroke(px(1.0));
+                            pb2.move_to(point(px(ox), px(oy + h - 140.0 + off)));
+                            pb2.line_to(point(px(ox + 140.0 - off), px(oy + h)));
+                            if let Ok(path) = pb2.build() {
+                                window.paint_path(path, diag_color);
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
+            )
+    }
+
     /// Minimal right-edge HUD: two floating categorical icon clusters
     fn render_right_edge(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.active_tab;
@@ -1294,29 +1463,38 @@ impl Render for UltimateApp {
             .flex_col()
             .overflow_hidden()
             .relative()
-            .child(self.render_top_perimeter(cx))
+            .child(self.render_gaming_backdrop())
             .child(
                 div()
-                    .flex_1()
-                    .w_full()
+                    .relative()
+                    .size_full()
                     .flex()
-                    .flex_row()
+                    .flex_col()
                     .overflow_hidden()
-                    .child(self.render_left_edge(cx))
+                    .child(self.render_top_perimeter(cx))
                     .child(
                         div()
-                            .id("main-scroll")
                             .flex_1()
-                            .h_full()
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .overflow_y_scroll()
+                            .w_full()
                             .flex()
-                            .flex_col()
-                            .items_center()
-                            .child(content),
-                    )
-                    .child(self.render_right_edge(cx)),
+                            .flex_row()
+                            .overflow_hidden()
+                            .child(self.render_left_edge(cx))
+                            .child(
+                                div()
+                                    .id("main-scroll")
+                                    .flex_1()
+                                    .h_full()
+                                    .px(px(10.0))
+                                    .py(px(8.0))
+                                    .overflow_y_scroll()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .child(content),
+                            )
+                            .child(self.render_right_edge(cx)),
+                    ),
             )
             // Floating auto-dismissing toast notification
             .when_some(toast_msg, |el, msg| {
