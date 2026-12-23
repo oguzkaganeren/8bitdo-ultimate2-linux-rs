@@ -31,7 +31,7 @@ pub struct UltimateApp {
     pub active_tab: AppTab,
     pub controller_side: ControllerSide,
     pub rgb_tab: RgbModeTab,
-    pub selected_button: usize,
+    pub selected_button: Option<usize>,
     pub combo_mode: bool,
     pub selected_macro: usize,
     pub selected_macro_step: Option<usize>,
@@ -123,7 +123,7 @@ impl UltimateApp {
             active_tab: AppTab::Mapping,
             controller_side: ControllerSide::Front,
             rgb_tab: RgbModeTab::Default,
-            selected_button: 0,
+            selected_button: None,
             combo_mode: false,
             selected_macro: 0,
             selected_macro_step: None,
@@ -739,6 +739,19 @@ impl UltimateApp {
         }
     }
 
+    pub fn toggle_selected_button(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if self.selected_button == Some(idx) {
+            self.selected_button = None;
+        } else {
+            self.selected_button = Some(idx);
+            let code = self.current_slot().mappings[idx];
+            let all_combo_mask: u32 = COMBO_BITS.iter().fold(0u32, |acc, &(_, b)| acc | b);
+            self.combo_mode =
+                code != 0 && (code & !all_combo_mask) == 0 && code.count_ones() > 1;
+        }
+        cx.notify();
+    }
+
     pub fn sync_to_controller(&mut self, cx: &mut Context<Self>) {
         let Some(ref mut conn) = self.connection else {
             self.set_toast("No hardware connected", cx);
@@ -816,6 +829,10 @@ impl UltimateApp {
             self.redo(cx);
         } else if !mods.control && !mods.alt && !mods.platform {
             match key {
+                "escape" if self.active_tab == AppTab::Mapping && self.selected_button.is_some() => {
+                    self.selected_button = None;
+                    cx.notify();
+                }
                 "1" => self.select_profile(0, cx),
                 "2" => self.select_profile(1, cx),
                 "3" => self.select_profile(2, cx),
@@ -873,6 +890,7 @@ impl UltimateApp {
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.active_tab = tab;
+                this.selected_button = None;
                 cx.notify();
             }))
             .child(views::nav_icon(tab, icon_color))
@@ -1191,6 +1209,7 @@ impl UltimateApp {
                     .gap(px(3.0))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.active_tab = AppTab::Settings;
+                        this.selected_button = None;
                         cx.notify();
                     }))
                     .child(
@@ -1491,6 +1510,14 @@ impl Render for UltimateApp {
                                     .flex()
                                     .flex_col()
                                     .items_center()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.active_tab == AppTab::Mapping
+                                            && this.selected_button.is_some()
+                                        {
+                                            this.selected_button = None;
+                                            cx.notify();
+                                        }
+                                    }))
                                     .child(content),
                             )
                             .child(self.render_right_edge(cx)),

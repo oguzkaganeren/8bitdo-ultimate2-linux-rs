@@ -395,8 +395,8 @@ fn shoulder_hitbox(
         })
         .child(label)
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.selected_button = btn_idx;
-            cx.notify();
+            cx.stop_propagation();
+            this.toggle_selected_button(btn_idx, cx);
         }))
 }
 
@@ -428,8 +428,8 @@ fn live_trigger_gauge(
         .gap(px(3.0))
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.selected_button = btn_idx;
-            cx.notify();
+            cx.stop_propagation();
+            this.toggle_selected_button(btn_idx, cx);
         }))
         .child(
             div()
@@ -519,8 +519,8 @@ fn callout_pill(
         .cursor_pointer()
         .hover(|s| s.border_color(accent_blue()))
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.selected_button = idx;
-            cx.notify();
+            cx.stop_propagation();
+            this.toggle_selected_button(idx, cx);
         }))
         .child(
             div()
@@ -537,6 +537,10 @@ fn callout_pill(
         )
         .child(
             div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
                 .text_size(px(11.0))
                 .font_family(mono_font())
                 .font_weight(FontWeight::SEMIBOLD)
@@ -547,7 +551,13 @@ fn callout_pill(
                 } else {
                     text_primary()
                 })
-                .child(val),
+                .child(val)
+                .children(selected.then(|| {
+                    div()
+                        .text_size(px(8.0))
+                        .text_color(if pressed { bg_main() } else { accent_blue() })
+                        .child("▾")
+                })),
         )
 }
 
@@ -584,8 +594,8 @@ fn stick_hitbox(
         .justify_center()
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.selected_button = btn_idx;
-            cx.notify();
+            cx.stop_propagation();
+            this.toggle_selected_button(btn_idx, cx);
         }))
         .child(
             div()
@@ -676,8 +686,8 @@ fn abxy_btn(
         .hover(|s| s.border_color(accent_blue()))
         .child(label)
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.selected_button = btn_idx;
-            cx.notify();
+            cx.stop_propagation();
+            this.toggle_selected_button(btn_idx, cx);
         }))
 }
 
@@ -697,8 +707,6 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         ring_color & 0x00FF_FFFF
     };
     let glow_phase = app.glow_phase;
-    let current_code = slot.mappings[sel];
-    let sel_name = PHYSICAL_BUTTONS.get(sel).copied().unwrap_or("Button");
     let is_xinput = matches!(
         app.device_info.transport,
         Transport::Usb | Transport::Dongle24G
@@ -709,7 +717,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         .map(|&spec| {
             (
                 spec,
-                sel == spec.idx,
+                sel == Some(spec.idx),
                 live.is_physical_idx_pressed(spec.idx),
             )
         })
@@ -717,13 +725,13 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
 
     // Independent states for LT, LB, RT, RB!
     let lt_pressed = live.is_pressed("LT");
-    let lt_selected = sel == 6;
+    let lt_selected = sel == Some(6);
     let lb_pressed = live.is_pressed("LB");
-    let lb_selected = sel == 4;
+    let lb_selected = sel == Some(4);
     let rt_pressed = live.is_pressed("RT");
-    let rt_selected = sel == 7;
+    let rt_selected = sel == Some(7);
     let rb_pressed = live.is_pressed("RB");
-    let rb_selected = sel == 5;
+    let rb_selected = sel == Some(5);
 
     let stage_canvas = canvas(
         move |_bounds, _, _| (),
@@ -938,17 +946,17 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         stage = stage.child(callout_pill(
             spec,
             slot.mappings[spec.idx],
-            sel == spec.idx,
+            sel == Some(spec.idx),
             live.is_physical_idx_pressed(spec.idx),
             cx,
         ));
     }
 
     if side == ControllerSide::Front {
-        let up_active = live.is_pressed("Up") || sel == 14;
-        let dn_active = live.is_pressed("Down") || sel == 15;
-        let lt_active = live.is_pressed("Left") || sel == 16;
-        let rt_active = live.is_pressed("Right") || sel == 17;
+        let up_active = live.is_pressed("Up") || sel == Some(14);
+        let dn_active = live.is_pressed("Down") || sel == Some(15);
+        let lt_active = live.is_pressed("Left") || sel == Some(16);
+        let rt_active = live.is_pressed("Right") || sel == Some(17);
 
         stage = stage
             // Left Stick (upper-left asymmetric)
@@ -959,7 +967,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 live.lx,
                 live.ly,
                 live.is_pressed("L3"),
-                sel == 8,
+                sel == Some(8),
                 ring_color,
                 8,
                 cx,
@@ -972,7 +980,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 live.rx,
                 live.ry,
                 live.is_pressed("R3"),
-                sel == 9,
+                sel == Some(9),
                 ring_color,
                 9,
                 cx,
@@ -1009,7 +1017,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                     .rounded_t(px(2.0))
                                     .bg(if live.is_pressed("Up") {
                                         accent_blue()
-                                    } else if sel == 14 {
+                                    } else if sel == Some(14) {
                                         rgb(0x162b3d)
                                     } else {
                                         bg_control()
@@ -1024,8 +1032,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                     })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.selected_button = 14;
-                                        cx.notify();
+                                        cx.stop_propagation();
+                                        this.toggle_selected_button(14, cx);
                                     })),
                             )
                             .child(
@@ -1039,7 +1047,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                     .rounded_b(px(2.0))
                                     .bg(if live.is_pressed("Down") {
                                         accent_blue()
-                                    } else if sel == 15 {
+                                    } else if sel == Some(15) {
                                         rgb(0x162b3d)
                                     } else {
                                         bg_control()
@@ -1054,8 +1062,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                     })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.selected_button = 15;
-                                        cx.notify();
+                                        cx.stop_propagation();
+                                        this.toggle_selected_button(15, cx);
                                     })),
                             )
                             .child(
@@ -1069,7 +1077,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                     .rounded_l(px(2.0))
                                     .bg(if live.is_pressed("Left") {
                                         accent_blue()
-                                    } else if sel == 16 {
+                                    } else if sel == Some(16) {
                                         rgb(0x162b3d)
                                     } else {
                                         bg_control()
@@ -1084,8 +1092,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                     })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.selected_button = 16;
-                                        cx.notify();
+                                        cx.stop_propagation();
+                                        this.toggle_selected_button(16, cx);
                                     })),
                             )
                             .child(
@@ -1099,7 +1107,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                     .rounded_r(px(2.0))
                                     .bg(if live.is_pressed("Right") {
                                         accent_blue()
-                                    } else if sel == 17 {
+                                    } else if sel == Some(17) {
                                         rgb(0x162b3d)
                                     } else {
                                         bg_control()
@@ -1114,8 +1122,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                     })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.selected_button = 17;
-                                        cx.notify();
+                                        cx.stop_propagation();
+                                        this.toggle_selected_button(17, cx);
                                     })),
                             ),
                     ),
@@ -1132,21 +1140,21 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .rounded_full()
                     .bg(if live.is_pressed("Select") {
                         accent_blue()
-                    } else if sel == 10 {
+                    } else if sel == Some(10) {
                         rgb(0x162b3d)
                     } else {
                         bg_control()
                     })
                     .border_1()
-                    .border_color(if live.is_pressed("Select") || sel == 10 {
+                    .border_color(if live.is_pressed("Select") || sel == Some(10) {
                         accent_blue()
                     } else {
                         border_controller_bright()
                     })
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.selected_button = 10;
-                        cx.notify();
+                        cx.stop_propagation();
+                        this.toggle_selected_button(10, cx);
                     })),
             )
             .child(
@@ -1160,13 +1168,13 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .rounded_full()
                     .bg(if live.is_pressed("Home") {
                         accent_blue()
-                    } else if sel == 13 {
+                    } else if sel == Some(13) {
                         rgb(0x162b3d)
                     } else {
                         bg_control()
                     })
                     .border_1()
-                    .border_color(if live.is_pressed("Home") || sel == 13 {
+                    .border_color(if live.is_pressed("Home") || sel == Some(13) {
                         accent_blue()
                     } else {
                         border_controller_bright()
@@ -1179,7 +1187,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .font_weight(FontWeight::BOLD)
                     .text_color(if live.is_pressed("Home") {
                         bg_main()
-                    } else if sel == 13 {
+                    } else if sel == Some(13) {
                         accent_blue()
                     } else {
                         text_secondary()
@@ -1187,8 +1195,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .cursor_pointer()
                     .child("H")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.selected_button = 13;
-                        cx.notify();
+                        cx.stop_propagation();
+                        this.toggle_selected_button(13, cx);
                     })),
             )
             .child(
@@ -1202,21 +1210,21 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .rounded_full()
                     .bg(if live.is_pressed("Start") {
                         accent_blue()
-                    } else if sel == 11 {
+                    } else if sel == Some(11) {
                         rgb(0x162b3d)
                     } else {
                         bg_control()
                     })
                     .border_1()
-                    .border_color(if live.is_pressed("Start") || sel == 11 {
+                    .border_color(if live.is_pressed("Start") || sel == Some(11) {
                         accent_blue()
                     } else {
                         border_controller_bright()
                     })
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.selected_button = 11;
-                        cx.notify();
+                        cx.stop_propagation();
+                        this.toggle_selected_button(11, cx);
                     })),
             )
             .child(
@@ -1230,13 +1238,13 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .rounded_full()
                     .bg(if live.is_pressed("Star") {
                         accent_blue()
-                    } else if sel == 12 {
+                    } else if sel == Some(12) {
                         rgb(0x162b3d)
                     } else {
                         bg_control()
                     })
                     .border_1()
-                    .border_color(if live.is_pressed("Star") || sel == 12 {
+                    .border_color(if live.is_pressed("Star") || sel == Some(12) {
                         accent_blue()
                     } else {
                         border_controller()
@@ -1254,15 +1262,15 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .cursor_pointer()
                     .child("*")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.selected_button = 12;
-                        cx.notify();
+                        cx.stop_propagation();
+                        this.toggle_selected_button(12, cx);
                     })),
             )
             // ABXY Diamond (centered at 554, 130)
-            .child(abxy_btn("svg-y", "Y", 554.0, 106.0, live.is_pressed("Y"), sel == 3, 3, cx))
-            .child(abxy_btn("svg-b", "B", 582.0, 130.0, live.is_pressed("B"), sel == 1, 1, cx))
-            .child(abxy_btn("svg-x", "X", 526.0, 130.0, live.is_pressed("X"), sel == 2, 2, cx))
-            .child(abxy_btn("svg-a", "A", 554.0, 154.0, live.is_pressed("A"), sel == 0, 0, cx))
+            .child(abxy_btn("svg-y", "Y", 554.0, 106.0, live.is_pressed("Y"), sel == Some(3), 3, cx))
+            .child(abxy_btn("svg-b", "B", 582.0, 130.0, live.is_pressed("B"), sel == Some(1), 1, cx))
+            .child(abxy_btn("svg-x", "X", 526.0, 130.0, live.is_pressed("X"), sel == Some(2), 2, cx))
+            .child(abxy_btn("svg-a", "A", 554.0, 154.0, live.is_pressed("A"), sel == Some(0), 0, cx))
             // 3 onboard profile LED indicators
             .child(
                 div()
@@ -1295,13 +1303,13 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .rounded(px(3.0))
                     .bg(if live.is_pressed("P3") {
                         accent_blue()
-                    } else if sel == 20 {
+                    } else if sel == Some(20) {
                         rgb(0x162b3d)
                     } else {
                         bg_control()
                     })
                     .border_1()
-                    .border_color(if live.is_pressed("P3") || sel == 20 {
+                    .border_color(if live.is_pressed("P3") || sel == Some(20) {
                         accent_blue()
                     } else {
                         border_controller_bright()
@@ -1314,7 +1322,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if live.is_pressed("P3") {
                         bg_main()
-                    } else if sel == 20 {
+                    } else if sel == Some(20) {
                         accent_blue()
                     } else {
                         text_primary()
@@ -1322,8 +1330,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .cursor_pointer()
                     .child("L4")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.selected_button = 20;
-                        cx.notify();
+                        cx.stop_propagation();
+                        this.toggle_selected_button(20, cx);
                     })),
             )
             .child(
@@ -1337,13 +1345,13 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .rounded(px(3.0))
                     .bg(if live.is_pressed("P4") {
                         accent_blue()
-                    } else if sel == 21 {
+                    } else if sel == Some(21) {
                         rgb(0x162b3d)
                     } else {
                         bg_control()
                     })
                     .border_1()
-                    .border_color(if live.is_pressed("P4") || sel == 21 {
+                    .border_color(if live.is_pressed("P4") || sel == Some(21) {
                         accent_blue()
                     } else {
                         border_controller_bright()
@@ -1356,7 +1364,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if live.is_pressed("P4") {
                         bg_main()
-                    } else if sel == 21 {
+                    } else if sel == Some(21) {
                         accent_blue()
                     } else {
                         text_primary()
@@ -1364,8 +1372,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .cursor_pointer()
                     .child("R4")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.selected_button = 21;
-                        cx.notify();
+                        cx.stop_propagation();
+                        this.toggle_selected_button(21, cx);
                     })),
             )
             .child(
@@ -1379,13 +1387,13 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .rounded(px(3.0))
                     .bg(if live.is_pressed("P2") {
                         accent_blue()
-                    } else if sel == 19 {
+                    } else if sel == Some(19) {
                         rgb(0x162b3d)
                     } else {
                         bg_control()
                     })
                     .border_1()
-                    .border_color(if live.is_pressed("P2") || sel == 19 {
+                    .border_color(if live.is_pressed("P2") || sel == Some(19) {
                         accent_blue()
                     } else {
                         border_controller_bright()
@@ -1398,7 +1406,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .font_weight(FontWeight::BOLD)
                     .text_color(if live.is_pressed("P2") {
                         bg_main()
-                    } else if sel == 19 {
+                    } else if sel == Some(19) {
                         accent_blue()
                     } else {
                         text_primary()
@@ -1406,8 +1414,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .cursor_pointer()
                     .child("PL")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.selected_button = 19;
-                        cx.notify();
+                        cx.stop_propagation();
+                        this.toggle_selected_button(19, cx);
                     })),
             )
             .child(
@@ -1421,13 +1429,13 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .rounded(px(3.0))
                     .bg(if live.is_pressed("P1") {
                         accent_blue()
-                    } else if sel == 18 {
+                    } else if sel == Some(18) {
                         rgb(0x162b3d)
                     } else {
                         bg_control()
                     })
                     .border_1()
-                    .border_color(if live.is_pressed("P1") || sel == 18 {
+                    .border_color(if live.is_pressed("P1") || sel == Some(18) {
                         accent_blue()
                     } else {
                         border_controller_bright()
@@ -1440,7 +1448,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .font_weight(FontWeight::BOLD)
                     .text_color(if live.is_pressed("P1") {
                         bg_main()
-                    } else if sel == 18 {
+                    } else if sel == Some(18) {
                         accent_blue()
                     } else {
                         text_primary()
@@ -1448,8 +1456,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     .cursor_pointer()
                     .child("PR")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.selected_button = 18;
-                        cx.notify();
+                        cx.stop_propagation();
+                        this.toggle_selected_button(18, cx);
                     })),
             )
             .child(
@@ -1517,71 +1525,160 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                 .child(stage)
                 .child(
                     div()
-                        .h(px(24.0))
-                        .rounded(px(3.0))
-                        .bg(bg_control())
-                        .border_1()
-                        .border_color(border_subtle())
+                        .w(px(STAGE_W))
                         .flex()
                         .flex_row()
-                        .overflow_hidden()
+                        .justify_between()
+                        .items_center()
+                        // Left: tactical interactive status hint
                         .child(
                             div()
-                                .id("side-front")
-                                .px(px(18.0))
-                                .h_full()
-                                .bg(if side == ControllerSide::Front {
-                                    accent_blue_dim()
-                                } else {
-                                    rgba(0x00000000)
-                                })
+                                .w(px(230.0))
                                 .flex()
+                                .flex_row()
                                 .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_size(px(11.0))
-                                .font_family(mono_font())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if side == ControllerSide::Front {
-                                    accent_blue()
-                                } else {
-                                    text_secondary()
-                                })
-                                .child("Front")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.controller_side = ControllerSide::Front;
-                                    cx.notify();
-                                })),
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .w(px(6.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(if sel.is_some() {
+                                            accent_blue()
+                                        } else {
+                                            rgba_with_alpha(glow_hex, 130)
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .font_family(mono_font())
+                                        .text_color(if sel.is_some() {
+                                            accent_blue()
+                                        } else {
+                                            text_muted()
+                                        })
+                                        .child(match sel {
+                                            Some(idx) => format!(
+                                                "EDITING: {}",
+                                                PHYSICAL_BUTTONS
+                                                    .get(idx)
+                                                    .copied()
+                                                    .unwrap_or("BUTTON")
+                                                    .to_uppercase()
+                                            ),
+                                            None => "CLICK ANY BUTTON TO REMAP".to_string(),
+                                        }),
+                                ),
                         )
+                        // Center: Front | Back toggle
                         .child(
                             div()
-                                .id("side-back")
-                                .px(px(18.0))
-                                .h_full()
-                                .border_l_1()
+                                .h(px(24.0))
+                                .rounded(px(3.0))
+                                .bg(bg_control())
+                                .border_1()
                                 .border_color(border_subtle())
-                                .bg(if side == ControllerSide::Back {
-                                    accent_blue_dim()
-                                } else {
-                                    rgba(0x00000000)
-                                })
                                 .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_size(px(11.0))
-                                .font_family(mono_font())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if side == ControllerSide::Back {
-                                    accent_blue()
-                                } else {
-                                    text_secondary()
-                                })
-                                .child("Back")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.controller_side = ControllerSide::Back;
-                                    cx.notify();
-                                })),
+                                .flex_row()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .id("side-front")
+                                        .px(px(18.0))
+                                        .h_full()
+                                        .bg(if side == ControllerSide::Front {
+                                            accent_blue_dim()
+                                        } else {
+                                            rgba(0x00000000)
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_size(px(11.0))
+                                        .font_family(mono_font())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if side == ControllerSide::Front {
+                                            accent_blue()
+                                        } else {
+                                            text_secondary()
+                                        })
+                                        .child("Front")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.controller_side = ControllerSide::Front;
+                                            this.selected_button = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("side-back")
+                                        .px(px(18.0))
+                                        .h_full()
+                                        .border_l_1()
+                                        .border_color(border_subtle())
+                                        .bg(if side == ControllerSide::Back {
+                                            accent_blue_dim()
+                                        } else {
+                                            rgba(0x00000000)
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_size(px(11.0))
+                                        .font_family(mono_font())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if side == ControllerSide::Back {
+                                            accent_blue()
+                                        } else {
+                                            text_secondary()
+                                        })
+                                        .child("Back")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.controller_side = ControllerSide::Back;
+                                            this.selected_button = None;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        // Right: Reset All action
+                        .child(
+                            div()
+                                .w(px(230.0))
+                                .flex()
+                                .flex_row()
+                                .justify_end()
+                                .child(
+                                    div()
+                                        .id("reset-all-map")
+                                        .h(px(22.0))
+                                        .px(px(10.0))
+                                        .rounded(px(2.0))
+                                        .bg(bg_control())
+                                        .border_1()
+                                        .border_color(border_keycap())
+                                        .cursor_pointer()
+                                        .hover(|s| {
+                                            s.border_color(accent_blue())
+                                                .text_color(text_primary())
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(10.0))
+                                        .font_family(mono_font())
+                                        .text_color(text_secondary())
+                                        .child("RESET ALL")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.current_slot_mut().mappings =
+                                                crate::protocol::default_mappings();
+                                            this.apply_mapping_now(cx);
+                                        })),
+                                ),
                         ),
                 ),
         );
@@ -1603,282 +1700,488 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
         );
     }
 
-    // Bottom Contextual Panel: padbench-style flat keycap matrix
-    root.child(
-        div()
-            .w_full()
-            .p(px(14.0))
-            .rounded(px(4.0))
-            .bg(bg_card())
-            .border_1()
-            .border_color(border_subtle())
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .items_center()
-                    .pb(px(8.0))
-                    .border_b_1()
-                    .border_color(border_subtle())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(micro_header(format!(
-                                "ASSIGN OUTPUT FOR: {}",
-                                sel_name.to_uppercase()
-                            )))
-                            .child(
-                                div()
-                                    .px(px(7.0))
-                                    .py(px(2.0))
-                                    .rounded(px(2.0))
-                                    .bg(accent_blue_dim())
-                                    .border_1()
-                                    .border_color(accent_blue())
-                                    .text_size(px(11.0))
-                                    .font_family(mono_font())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(accent_blue())
-                                    .child(format_keycode(current_code)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            // Single | Combo toggle
-                            .child(
-                                div()
-                                    .h(px(22.0))
-                                    .rounded(px(2.0))
-                                    .bg(bg_control())
-                                    .border_1()
-                                    .border_color(border_subtle())
-                                    .flex()
-                                    .flex_row()
-                                    .overflow_hidden()
-                                    .child(
+    // Contextual Floating HUD Dropdown/Popover — only appears when a button is selected
+    if let Some(sel_idx) = sel {
+        root = root.child(render_assignment_popover(
+            app,
+            sel_idx,
+            slot.mappings[sel_idx],
+            glow_hex,
+            cx,
+        ));
+    }
+
+    root
+}
+
+/// Categorized keycode groups (indices into `KEYCODE_TABLE`) for fast visual scanning inside the popover.
+const KEYCODE_GROUPS: &[(&str, &[usize])] = &[
+    ("FACE & SHOULDERS", &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+    ("D-PAD & SYSTEM", &[15, 16, 17, 18, 11, 12, 13, 14, 24]),
+    ("PADDLES & SPECIAL", &[19, 20, 21, 22, 23, 25, 26, 0]),
+    ("STICK AXES", &[31, 32, 33, 34, 27, 28, 29, 30]),
+];
+
+fn render_assignment_popover(
+    app: &UltimateApp,
+    sel_idx: usize,
+    current_code: u32,
+    glow_hex: u32,
+    cx: &mut Context<UltimateApp>,
+) -> impl IntoElement {
+    let sel_name = PHYSICAL_BUTTONS.get(sel_idx).copied().unwrap_or("Button");
+    let default_code = crate::protocol::default_mappings()
+        .get(sel_idx)
+        .copied()
+        .unwrap_or(0);
+    let is_modified = current_code != default_code;
+
+    div()
+        .id("mapping-popover-wrap")
+        .w_full()
+        .max_w(px(900.0))
+        .mt(px(-6.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        // Glowing tactical connector stem + upward pointer linking the popover to the controller stage
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(
+                    div()
+                        .w(px(1.5))
+                        .h(px(8.0))
+                        .bg(rgba_with_alpha(glow_hex, 150)),
+                )
+                .child(
+                    div()
+                        .px(px(8.0))
+                        .h(px(14.0))
+                        .rounded_t(px(3.0))
+                        .bg(rgb(0x132238))
+                        .border_t_1()
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(rgba_with_alpha(glow_hex, 150))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(8.0))
+                        .font_family(mono_font())
+                        .text_color(accent_blue())
+                        .child("▲"),
+                ),
+        )
+        // Floating elevated HUD popover card
+        .child(
+            div()
+                .id("mapping-popover-card")
+                .w_full()
+                .relative()
+                .overflow_hidden()
+                .p(px(14.0))
+                .rounded(px(5.0))
+                .bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(rgba(0x111d34f5), 0.0),
+                    linear_color_stop(rgba(0x090f1df8), 1.0),
+                ))
+                .border_1()
+                .border_color(rgba_with_alpha(glow_hex, 130))
+                .flex()
+                .flex_col()
+                .gap(px(11.0))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                }))
+                // Top glowing hairline accent bar
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(0.0))
+                        .left(px(0.0))
+                        .w_full()
+                        .h(px(1.5))
+                        .bg(linear_gradient(
+                            90.0,
+                            linear_color_stop(rgba_with_alpha(glow_hex, 24), 0.0),
+                            linear_color_stop(rgba_with_alpha(glow_hex, 210), 0.5),
+                        )),
+                )
+                // Popover Header
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .items_center()
+                        .pb(px(9.0))
+                        .border_b_1()
+                        .border_color(rgba_with_alpha(glow_hex, 45))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(2.0))
+                                        .rounded(px(2.0))
+                                        .bg(accent_blue())
+                                        .text_size(px(11.0))
+                                        .font_family(mono_font())
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(bg_main())
+                                        .child(sel_name.to_uppercase()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .font_family(mono_font())
+                                        .text_color(text_muted())
+                                        .child("→"),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(2.0))
+                                        .rounded(px(2.0))
+                                        .bg(accent_blue_dim())
+                                        .border_1()
+                                        .border_color(accent_blue())
+                                        .text_size(px(11.0))
+                                        .font_family(mono_font())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(accent_blue())
+                                        .child(format_keycode(current_code)),
+                                )
+                                .children(is_modified.then(|| {
+                                    div()
+                                        .id("popover-reset-btn")
+                                        .h(px(22.0))
+                                        .px(px(8.0))
+                                        .rounded(px(2.0))
+                                        .bg(bg_control())
+                                        .border_1()
+                                        .border_color(border_keycap())
+                                        .cursor_pointer()
+                                        .hover(|s| {
+                                            s.border_color(accent_amber())
+                                                .text_color(accent_amber())
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(10.0))
+                                        .font_family(mono_font())
+                                        .text_color(text_secondary())
+                                        .child("DEFAULT")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.current_slot_mut().mappings[sel_idx] =
+                                                default_code;
+                                            this.apply_mapping_now(cx);
+                                            if !this.combo_mode {
+                                                this.selected_button = None;
+                                                cx.notify();
+                                            }
+                                        }))
+                                })),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                // Single | Combo toggle
+                                .child(
+                                    div()
+                                        .h(px(22.0))
+                                        .rounded(px(2.0))
+                                        .bg(bg_control())
+                                        .border_1()
+                                        .border_color(border_subtle())
+                                        .flex()
+                                        .flex_row()
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .id("map-mode-single")
+                                                .px(px(8.0))
+                                                .h_full()
+                                                .bg(if !app.combo_mode {
+                                                    accent_blue_dim()
+                                                } else {
+                                                    rgba(0x00000000)
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .text_size(px(10.0))
+                                                .font_family(mono_font())
+                                                .text_color(if !app.combo_mode {
+                                                    accent_blue()
+                                                } else {
+                                                    text_secondary()
+                                                })
+                                                .child("SINGLE")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.combo_mode = false;
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("map-mode-combo")
+                                                .px(px(8.0))
+                                                .h_full()
+                                                .border_l_1()
+                                                .border_color(border_subtle())
+                                                .bg(if app.combo_mode {
+                                                    accent_blue_dim()
+                                                } else {
+                                                    rgba(0x00000000)
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .text_size(px(10.0))
+                                                .font_family(mono_font())
+                                                .text_color(if app.combo_mode {
+                                                    accent_blue()
+                                                } else {
+                                                    text_secondary()
+                                                })
+                                                .child("COMBO")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.combo_mode = true;
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                )
+                                // Close / ESC pill
+                                .child(
+                                    div()
+                                        .id("popover-close-btn")
+                                        .h(px(22.0))
+                                        .px(px(8.0))
+                                        .rounded(px(2.0))
+                                        .bg(bg_control())
+                                        .border_1()
+                                        .border_color(border_keycap())
+                                        .cursor_pointer()
+                                        .hover(|s| {
+                                            s.border_color(accent_blue())
+                                                .text_color(text_primary())
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .text_size(px(10.0))
+                                        .font_family(mono_font())
+                                        .text_color(text_muted())
+                                        .child("ESC ×")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.selected_button = None;
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                )
+                // Popover Body
+                .child(if app.combo_mode {
+                    let all_combo_mask: u32 =
+                        COMBO_BITS.iter().fold(0u32, |acc, &(_, b)| acc | b);
+                    let active_combo = current_code & all_combo_mask;
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .font_family(mono_font())
+                                .text_color(text_muted())
+                                .child("MULTI-BUTTON COMBO: toggle multiple outputs to fire simultaneously (e.g. LB+RB on a back paddle)."),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap(px(4.0))
+                                .children(COMBO_BITS.iter().enumerate().map(
+                                    |(i, &(label, bit))| {
+                                        let is_on = (active_combo & bit) != 0;
                                         div()
-                                            .id("map-mode-single")
-                                            .px(px(8.0))
-                                            .h_full()
-                                            .bg(if !app.combo_mode {
-                                                accent_blue_dim()
-                                            } else {
-                                                rgba(0x00000000)
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .text_size(px(10.0))
-                                            .font_family(mono_font())
-                                            .text_color(if !app.combo_mode {
+                                            .id(("combo-opt", i))
+                                            .min_w(px(54.0))
+                                            .h(px(26.0))
+                                            .px(px(9.0))
+                                            .rounded(px(2.0))
+                                            .bg(if is_on { accent_blue() } else { bg_control() })
+                                            .border_1()
+                                            .border_color(if is_on {
                                                 accent_blue()
                                             } else {
-                                                text_secondary()
+                                                border_keycap()
                                             })
-                                            .child("SINGLE")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.combo_mode = false;
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("map-mode-combo")
-                                            .px(px(8.0))
-                                            .h_full()
-                                            .border_l_1()
-                                            .border_color(border_subtle())
-                                            .bg(if app.combo_mode {
-                                                accent_blue_dim()
-                                            } else {
-                                                rgba(0x00000000)
-                                            })
+                                            .cursor_pointer()
+                                            .hover(|s| s.border_color(accent_blue()))
                                             .flex()
                                             .items_center()
-                                            .cursor_pointer()
-                                            .text_size(px(10.0))
+                                            .justify_center()
+                                            .text_size(px(11.0))
                                             .font_family(mono_font())
-                                            .text_color(if app.combo_mode {
-                                                accent_blue()
+                                            .font_weight(if is_on {
+                                                FontWeight::BOLD
                                             } else {
-                                                text_secondary()
+                                                FontWeight::NORMAL
                                             })
-                                            .child("COMBO")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.combo_mode = true;
-                                                cx.notify();
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("reset-all-map")
-                                    .h(px(22.0))
-                                    .px(px(9.0))
-                                    .rounded(px(2.0))
-                                    .bg(bg_control())
-                                    .border_1()
-                                    .border_color(border_keycap())
-                                    .cursor_pointer()
-                                    .hover(|s| {
-                                        s.border_color(accent_blue()).text_color(text_primary())
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(10.0))
-                                    .font_family(mono_font())
-                                    .text_color(text_secondary())
-                                    .child("RESET ALL")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.current_slot_mut().mappings =
-                                            crate::protocol::default_mappings();
-                                        this.apply_mapping_now(cx);
-                                    })),
-                            ),
-                    ),
-            )
-            .child(if app.combo_mode {
-                let all_combo_mask: u32 = COMBO_BITS.iter().fold(0u32, |acc, &(_, b)| acc | b);
-                let active_combo = current_code & all_combo_mask;
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .font_family(mono_font())
-                            .text_color(text_muted())
-                            .child("MULTI-BUTTON COMBO: toggle multiple outputs to fire simultaneously (e.g. LB+RB on a back paddle)."),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap(px(4.0))
-                            .children(COMBO_BITS.iter().enumerate().map(|(i, &(label, bit))| {
-                                let is_on = (active_combo & bit) != 0;
-                                div()
-                                    .id(("combo-opt", i))
-                                    .min_w(px(54.0))
-                                    .h(px(26.0))
-                                    .px(px(9.0))
-                                    .rounded(px(2.0))
-                                    .bg(if is_on { accent_blue() } else { bg_control() })
-                                    .border_1()
-                                    .border_color(if is_on {
-                                        accent_blue()
-                                    } else {
-                                        border_keycap()
-                                    })
-                                    .cursor_pointer()
-                                    .hover(|s| s.border_color(accent_blue()))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(11.0))
-                                    .font_family(mono_font())
-                                    .font_weight(if is_on {
-                                        FontWeight::BOLD
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if is_on { bg_main() } else { text_primary() })
-                                    .child(label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let btn = this.selected_button;
-                                        let cur = this.current_slot().mappings[btn] & all_combo_mask;
-                                        this.current_slot_mut().mappings[btn] = cur ^ bit;
-                                        this.apply_mapping_now(cx);
-                                    }))
-                            }))
-                            .child(
-                                div()
-                                    .id("combo-clear-btn")
-                                    .h(px(26.0))
-                                    .px(px(10.0))
-                                    .rounded(px(2.0))
-                                    .bg(bg_control())
-                                    .border_1()
-                                    .border_color(border_keycap())
-                                    .cursor_pointer()
-                                    .hover(|s| s.border_color(accent_red()))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(11.0))
-                                    .font_family(mono_font())
-                                    .text_color(text_secondary())
-                                    .child("CLEAR")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let btn = this.selected_button;
-                                        this.current_slot_mut().mappings[btn] = 0;
-                                        this.apply_mapping_now(cx);
-                                    })),
-                            ),
-                    )
-                    .into_any_element()
-            } else {
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(4.0))
-                    .children(KEYCODE_TABLE.iter().enumerate().map(|(i, &(label, code))| {
-                        let is_sel = current_code == code;
-                        div()
-                            .id(("key-opt", i))
-                            .min_w(px(50.0))
-                            .h(px(26.0))
-                            .px(px(9.0))
-                            .rounded(px(2.0))
-                            .bg(if is_sel {
-                                accent_blue()
-                            } else {
-                                bg_control()
-                            })
-                            .border_1()
-                            .border_color(if is_sel {
-                                accent_blue()
-                            } else {
-                                border_keycap()
-                            })
-                            .cursor_pointer()
-                            .hover(|s| s.border_color(accent_blue()))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(11.0))
-                            .font_family(mono_font())
-                            .font_weight(if is_sel {
-                                FontWeight::BOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if is_sel {
-                                bg_main()
-                            } else {
-                                text_primary()
-                            })
-                            .child(label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let btn = this.selected_button;
-                                this.current_slot_mut().mappings[btn] = code;
-                                this.apply_mapping_now(cx);
-                            }))
-                    }))
-                    .into_any_element()
-            }),
-    )
+                                            .text_color(if is_on {
+                                                bg_main()
+                                            } else {
+                                                text_primary()
+                                            })
+                                            .child(label)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                let cur = this.current_slot().mappings[sel_idx]
+                                                    & all_combo_mask;
+                                                this.current_slot_mut().mappings[sel_idx] =
+                                                    cur ^ bit;
+                                                this.apply_mapping_now(cx);
+                                            }))
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .id("combo-clear-btn")
+                                        .h(px(26.0))
+                                        .px(px(10.0))
+                                        .rounded(px(2.0))
+                                        .bg(bg_control())
+                                        .border_1()
+                                        .border_color(border_keycap())
+                                        .cursor_pointer()
+                                        .hover(|s| s.border_color(accent_red()))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(11.0))
+                                        .font_family(mono_font())
+                                        .text_color(text_secondary())
+                                        .child("CLEAR")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.current_slot_mut().mappings[sel_idx] = 0;
+                                            this.apply_mapping_now(cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("combo-done-btn")
+                                        .h(px(26.0))
+                                        .px(px(12.0))
+                                        .rounded(px(2.0))
+                                        .bg(accent_blue_dim())
+                                        .border_1()
+                                        .border_color(accent_blue())
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(accent_blue()).text_color(bg_main()))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(11.0))
+                                        .font_family(mono_font())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(accent_blue())
+                                        .child("DONE")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.selected_button = None;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .children(KEYCODE_GROUPS.iter().map(|&(group_title, indices)| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(micro_header(group_title))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .gap(px(4.0))
+                                        .children(indices.iter().filter_map(|&idx| {
+                                            let &(label, code) = KEYCODE_TABLE.get(idx)?;
+                                            let is_sel = current_code == code;
+                                            Some(
+                                                div()
+                                                    .id(("key-opt", idx))
+                                                    .min_w(px(50.0))
+                                                    .h(px(25.0))
+                                                    .px(px(9.0))
+                                                    .rounded(px(2.0))
+                                                    .bg(if is_sel {
+                                                        accent_blue()
+                                                    } else {
+                                                        bg_control()
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if is_sel {
+                                                        accent_blue()
+                                                    } else {
+                                                        border_keycap()
+                                                    })
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.border_color(accent_blue()))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(px(11.0))
+                                                    .font_family(mono_font())
+                                                    .font_weight(if is_sel {
+                                                        FontWeight::BOLD
+                                                    } else {
+                                                        FontWeight::NORMAL
+                                                    })
+                                                    .text_color(if is_sel {
+                                                        bg_main()
+                                                    } else {
+                                                        text_primary()
+                                                    })
+                                                    .child(label)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.current_slot_mut().mappings
+                                                                [sel_idx] = code;
+                                                            this.apply_mapping_now(cx);
+                                                            this.selected_button = None;
+                                                            cx.notify();
+                                                        },
+                                                    )),
+                                            )
+                                        })),
+                                )
+                        }))
+                        .into_any_element()
+                }),
+        )
 }
