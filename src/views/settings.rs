@@ -36,7 +36,13 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
     let bat_text = info
         .battery
         .map(|b| format!("{b}%"))
-        .unwrap_or_else(|| "—".to_string());
+        .unwrap_or_else(|| match info.transport {
+            crate::device::Transport::Demo => "—".to_string(),
+            _ if info.pid == crate::protocol::PID_U2_USB_XINPUT => {
+                "N/A (XInput mode)".to_string()
+            }
+            _ => "—".to_string(),
+        });
     let dongle_text = info
         .dongle_firmware
         .clone()

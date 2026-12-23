@@ -7,6 +7,19 @@ use crate::protocol::{
 use crate::views::{micro_header, slider_bar, toggle_row};
 use gpui_kit::*;
 
+/// Applies radial inner deadzone (`start` 0..128) and outer range (`end` 0..128) to normalized stick coords.
+pub fn apply_stick_deadzone(norm_x: f32, norm_y: f32, start: u8, end: u8) -> (f32, f32) {
+    let r = norm_x.hypot(norm_y);
+    let inner = (start as f32 / 128.0).clamp(0.0, 0.95);
+    let outer = (end as f32 / 128.0).clamp(inner + 0.05, 1.0);
+    if r <= inner || r < 1e-6 {
+        return (0.0, 0.0);
+    }
+    let scaled_r = ((r - inner) / (outer - inner)).clamp(0.0, 1.0);
+    let factor = scaled_r / r;
+    ((norm_x * factor).clamp(-1.0, 1.0), (norm_y * factor).clamp(-1.0, 1.0))
+}
+
 fn stick_radar(
     label: &'static str,
     start: u8,
@@ -21,12 +34,15 @@ fn stick_radar(
     let dead_px = outer_size * (start as f32 / 128.0).clamp(0.0, 0.8);
     let norm_x = ((raw_x as f32 - 128.0) / 128.0).clamp(-1.0, 1.0);
     let norm_y = ((raw_y as f32 - 128.0) / 128.0).clamp(-1.0, 1.0);
+    let (eff_x, eff_y) = apply_stick_deadzone(norm_x, norm_y, start, end);
     let drift_pct = ((norm_x * norm_x + norm_y * norm_y).sqrt() * 100.0).min(100.0);
     let dot_size = 10.0f32;
     let cx = outer_size / 2.0;
     let cy = outer_size / 2.0;
     let dot_x = cx + norm_x * (cx - 8.0);
     let dot_y = cy + norm_y * (cy - 8.0);
+    let eff_dot_x = cx + eff_x * (cx - 8.0);
+    let eff_dot_y = cy + eff_y * (cy - 8.0);
     let circ_text = circ_err
         .map(|e| format!("ERR {e:.1}%"))
         .unwrap_or_else(|| "ERR —".to_string());
@@ -183,7 +199,20 @@ fn stick_radar(
                     .absolute()
                     .size_full(),
                 )
-                // Live cursor position dot
+                // Effective post-deadzone output dot (amber ring)
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(eff_dot_x - 6.0))
+                        .top(px(eff_dot_y - 6.0))
+                        .w(px(12.0))
+                        .h(px(12.0))
+                        .rounded_full()
+                        .bg(rgba(0xf2d67544))
+                        .border_2()
+                        .border_color(accent_amber()),
+                )
+                // Live raw cursor position dot
                 .child(
                     div()
                         .absolute()
@@ -197,7 +226,7 @@ fn stick_radar(
                         .border_color(bg_main()),
                 ),
         )
-        // Monospace telemetry readout row
+        // Monospace telemetry readout row (raw + post-deadzone effective output)
         .child(
             div()
                 .w_full()
@@ -208,19 +237,41 @@ fn stick_radar(
                 .border_1()
                 .border_color(border_subtle())
                 .flex()
-                .flex_row()
-                .justify_between()
-                .text_size(px(11.0))
+                .flex_col()
+                .gap(px(2.0))
+                .text_size(px(10.0))
                 .font_family(mono_font())
                 .child(
                     div()
-                        .text_color(text_secondary())
-                        .child(format!("X {:+.2} ({raw_x:3})", norm_x)),
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_color(accent_blue())
+                                .child(format!("RAW  X {:+.2} ({raw_x:3})", norm_x)),
+                        )
+                        .child(
+                            div()
+                                .text_color(accent_blue())
+                                .child(format!("Y {:+.2} ({raw_y:3})", norm_y)),
+                        ),
                 )
                 .child(
                     div()
-                        .text_color(text_secondary())
-                        .child(format!("Y {:+.2} ({raw_y:3})", norm_y)),
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_color(accent_amber())
+                                .child(format!("OUT  X {:+.2}", eff_x)),
+                        )
+                        .child(
+                            div()
+                                .text_color(accent_amber())
+                                .child(format!("Y {:+.2}", eff_y)),
+                        ),
                 ),
         )
 }

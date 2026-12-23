@@ -1,6 +1,8 @@
 mod app;
+mod cli;
 mod device;
 mod model;
+mod presets;
 mod protocol;
 mod views;
 
@@ -8,6 +10,16 @@ use app::UltimateApp;
 use gpui_kit::*;
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match cli::parse_args(&args) {
+        Ok(Some(cmd)) => std::process::exit(cli::run(cmd)),
+        Err(msg) => {
+            eprintln!("Error: {msg}");
+            std::process::exit(2);
+        }
+        Ok(None) => {}
+    }
+
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {

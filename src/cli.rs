@@ -1,0 +1,781 @@
+//! Headless CLI and game-aware auto-profile watcher for 8BitDo Ultimate 2.
+//!
+//! Invoked automatically when command-line flags are passed to `ultimate2-gpui`.
+//! When run with no arguments, the native GPUI desktop interface launches as usual.
+
+use crate::device::{discover_devices, ControllerConnection};
+use crate::protocol::{ConfigRecord, LedTheme, ProfileSlot};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliCommand {
+    Help,
+    Version,
+    Status { json: bool },
+    Battery { json: bool },
+    SetSlot(usize),
+    SetRgb(LedTheme),
+    ExportSlot { slot: usize, path: PathBuf },
+    ImportSlot { slot: usize, path: PathBuf },
+    Backup(PathBuf),
+    Restore(PathBuf),
+    Watch { rules_path: Option<PathBuf>, interval_secs: u64 },
+    InitRules,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchRule {
+    /// Substring matched case-insensitively against running process names/cmdlines.
+    pub process: String,
+    /// Hardware slot to activate (`1`, `2`, or `3`).
+    pub slot: u8,
+    /// Optional LED theme (`fire`, `tracing`, `custom`, `off`).
+    #[serde(default)]
+    pub rgb: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchConfig {
+    /// Fallback slot when no watched game is running (`1`, `2`, or `3`).
+    #[serde(default = "default_fallback_slot")]
+    pub default_slot: u8,
+    /// Optional fallback LED theme when no watched game is running.
+    #[serde(default)]
+    pub default_rgb: Option<String>,
+    /// Ordered list of game/app matching rules (first match wins).
+    #[serde(default)]
+    pub rules: Vec<WatchRule>,
+}
+
+fn default_fallback_slot() -> u8 {
+    1
+}
+
+impl Default for WatchConfig {
+    fn default() -> Self {
+        Self {
+            default_slot: 1,
+            default_rgb: None,
+            rules: vec![
+                WatchRule {
+                    process: "eldenring".to_string(),
+                    slot: 1,
+                    rgb: Some("fire".to_string()),
+                },
+                WatchRule {
+                    process: "cyberpunk2077".to_string(),
+                    slot: 2,
+                    rgb: Some("tracing".to_string()),
+                },
+                WatchRule {
+                    process: "forza".to_string(),
+                    slot: 3,
+                    rgb: Some("custom".to_string()),
+                },
+            ],
+        }
+    }
+}
+
+pub fn config_root_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("ultimate2-gpui")
+}
+
+pub fn default_rules_path() -> PathBuf {
+    config_root_dir().join("rules.json")
+}
+
+pub fn parse_rgb_theme(s: &str) -> Result<LedTheme, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "fire" | "dynamic" => Ok(LedTheme::Dynamic),
+        "tracing" | "hotwheel" => Ok(LedTheme::Hotwheel),
+        "custom" => Ok(LedTheme::Custom),
+        "off" => Ok(LedTheme::Off),
+        other => Err(format!(
+            "Unknown RGB theme '{other}'. Expected one of: fire, tracing, custom, off"
+        )),
+    }
+}
+
+fn parse_slot_arg(s: &str) -> Result<usize, String> {
+    match s.trim() {
+        "1" | "s1" | "S1" => Ok(0),
+        "2" | "s2" | "S2" => Ok(1),
+        "3" | "s3" | "S3" => Ok(2),
+        other => Err(format!("Invalid slot '{other}'. Expected 1, 2, or 3")),
+    }
+}
+
+/// Parse CLI arguments (excluding argv[0]). Returns `Ok(None)` when no args are given (launch GUI).
+pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
+    if args.is_empty() {
+        return Ok(None);
+    }
+
+    let has_json = args.iter().any(|a| a == "--json");
+    let first = args[0].as_str();
+
+    match first {
+        "-h" | "--help" | "help" => Ok(Some(CliCommand::Help)),
+        "-V" | "--version" | "version" => Ok(Some(CliCommand::Version)),
+        "--status" | "status" => Ok(Some(CliCommand::Status { json: has_json })),
+        "--battery" | "battery" => Ok(Some(CliCommand::Battery { json: has_json })),
+        "--slot" | "slot" => {
+            let val = args
+                .get(1)
+                .ok_or_else(|| "Missing slot number after --slot (expected 1, 2, or 3)".to_string())?;
+            Ok(Some(CliCommand::SetSlot(parse_slot_arg(val)?)))
+        }
+        "--rgb" | "rgb" => {
+            let val = args
+                .get(1)
+                .ok_or_else(|| "Missing theme after --rgb (fire|tracing|custom|off)".to_string())?;
+            Ok(Some(CliCommand::SetRgb(parse_rgb_theme(val)?)))
+        }
+        "--export" | "export" => {
+            let slot_str = args
+                .get(1)
+                .ok_or_else(|| "Usage: --export <1|2|3> <output.json>".to_string())?;
+            let path = args
+                .get(2)
+                .ok_or_else(|| "Usage: --export <1|2|3> <output.json>".to_string())?;
+            Ok(Some(CliCommand::ExportSlot {
+                slot: parse_slot_arg(slot_str)?,
+                path: PathBuf::from(path),
+            }))
+        }
+        "--import" | "import" => {
+            let slot_str = args
+                .get(1)
+                .ok_or_else(|| "Usage: --import <1|2|3> <input.json>".to_string())?;
+            let path = args
+                .get(2)
+                .ok_or_else(|| "Usage: --import <1|2|3> <input.json>".to_string())?;
+            Ok(Some(CliCommand::ImportSlot {
+                slot: parse_slot_arg(slot_str)?,
+                path: PathBuf::from(path),
+            }))
+        }
+        "--backup" | "backup" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| "Usage: --backup <backup.json>".to_string())?;
+            Ok(Some(CliCommand::Backup(PathBuf::from(path))))
+        }
+        "--restore" | "restore" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| "Usage: --restore <backup.json>".to_string())?;
+            Ok(Some(CliCommand::Restore(PathBuf::from(path))))
+        }
+        "--init-rules" | "init-rules" => Ok(Some(CliCommand::InitRules)),
+        "--watch" | "watch" => {
+            let mut rules_path = None;
+            let mut interval_secs = 2u64;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--interval" => {
+                        let v = args
+                            .get(i + 1)
+                            .ok_or_else(|| "Missing seconds after --interval".to_string())?;
+                        interval_secs = v
+                            .parse::<u64>()
+                            .map_err(|_| format!("Invalid interval '{v}'"))?
+                            .clamp(1, 60);
+                        i += 2;
+                    }
+                    other if !other.starts_with('-') => {
+                        rules_path = Some(PathBuf::from(other));
+                        i += 1;
+                    }
+                    other => return Err(format!("Unknown --watch option '{other}'")),
+                }
+            }
+            Ok(Some(CliCommand::Watch {
+                rules_path,
+                interval_secs,
+            }))
+        }
+        other => Err(format!(
+            "Unknown argument '{other}'. Run with --help for usage."
+        )),
+    }
+}
+
+pub fn print_help() {
+    println!(
+        "8BitDo Ultimate 2 Linux Configurator v{}
+
+USAGE:
+    ultimate2-gpui                           Launch the desktop GUI
+    ultimate2-gpui --status [--json]         Show connected controller status
+    ultimate2-gpui --battery [--json]        Show battery level (Waybar/Polybar compatible JSON)
+    ultimate2-gpui --slot <1|2|3>            Switch active onboard profile slot
+    ultimate2-gpui --rgb <theme>             Set LED theme (fire | tracing | custom | off)
+    ultimate2-gpui --export <1|2|3> <file>   Export a single profile slot to JSON
+    ultimate2-gpui --import <1|2|3> <file>   Import a JSON profile into a slot and sync
+    ultimate2-gpui --backup <file>           Backup full controller config (all 3 slots) to JSON
+    ultimate2-gpui --restore <file>          Restore full controller config from JSON
+    ultimate2-gpui --init-rules              Create example auto-profile rules.json
+    ultimate2-gpui --watch [rules.json] [--interval <sec>]
+                                             Auto-switch profile slot based on running games",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+fn read_running_process_strings() -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let p = entry.path();
+        if let Ok(comm) = fs::read_to_string(p.join("comm")) {
+            let trimmed = comm.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_ascii_lowercase());
+            }
+        }
+        if let Ok(raw_cmd) = fs::read(p.join("cmdline")) {
+            if !raw_cmd.is_empty() {
+                let cmd = String::from_utf8_lossy(&raw_cmd)
+                    .replace('\0', " ")
+                    .to_ascii_lowercase();
+                if !cmd.trim().is_empty() {
+                    out.push(cmd);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Pure matcher exposed for unit testing.
+pub fn match_watch_rule<'a>(cfg: &'a WatchConfig, processes: &[String]) -> Option<&'a WatchRule> {
+    for rule in &cfg.rules {
+        let needle = rule.process.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            continue;
+        }
+        if processes.iter().any(|p| p.contains(&needle)) {
+            return Some(rule);
+        }
+    }
+    None
+}
+
+fn load_watch_config(path: &Path) -> Result<WatchConfig, String> {
+    let text = fs::read_to_string(path).map_err(|e| {
+        format!(
+            "Failed to read rules file '{}': {e}\nTip: run `ultimate2-gpui --init-rules` to create a template.",
+            path.display()
+        )
+    })?;
+    serde_json::from_str(&text)
+        .map_err(|e| format!("Invalid JSON in '{}': {e}", path.display()))
+}
+
+pub fn run(cmd: CliCommand) -> i32 {
+    match cmd {
+        CliCommand::Help => {
+            print_help();
+            0
+        }
+        CliCommand::Version => {
+            println!("ultimate2-gpui {}", env!("CARGO_PKG_VERSION"));
+            0
+        }
+        CliCommand::InitRules => {
+            let path = default_rules_path();
+            if let Some(parent) = path.parent() {
+                if let Err(e) = fs::create_dir_all(parent) {
+                    eprintln!("Error creating directory {}: {e}", parent.display());
+                    return 1;
+                }
+            }
+            let sample = WatchConfig::default();
+            match serde_json::to_string_pretty(&sample) {
+                Ok(json) => match fs::write(&path, json) {
+                    Ok(()) => {
+                        println!("Created example auto-profile rules at {}", path.display());
+                        0
+                    }
+                    Err(e) => {
+                        eprintln!("Failed to write {}: {e}", path.display());
+                        1
+                    }
+                },
+                Err(e) => {
+                    eprintln!("Failed to serialize rules: {e}");
+                    1
+                }
+            }
+        }
+        CliCommand::Status { json } => run_status(json),
+        CliCommand::Battery { json } => run_battery(json),
+        CliCommand::SetSlot(slot) => run_set_slot(slot),
+        CliCommand::SetRgb(theme) => run_set_rgb(theme),
+        CliCommand::ExportSlot { slot, path } => run_export_slot(slot, &path),
+        CliCommand::ImportSlot { slot, path } => run_import_slot(slot, &path),
+        CliCommand::Backup(path) => run_backup(&path),
+        CliCommand::Restore(path) => run_restore(&path),
+        CliCommand::Watch {
+            rules_path,
+            interval_secs,
+        } => run_watch(rules_path, interval_secs),
+    }
+}
+
+fn run_status(as_json: bool) -> i32 {
+    let devices = discover_devices();
+    let Some(mut conn) = ControllerConnection::auto_connect() else {
+        if as_json {
+            let payload = serde_json::json!({
+                "connected": false,
+                "discovered_count": devices.len(),
+                "permission_denied": devices.iter().any(|d| d.permission_denied),
+            });
+            println!("{payload}");
+        } else if devices.iter().any(|d| d.permission_denied) {
+            eprintln!("Controller detected but /dev/hidraw permission denied (check udev rules).");
+        } else {
+            println!("No 8BitDo Ultimate 2 controller connected.");
+        }
+        return 1;
+    };
+
+    let cfg = conn
+        .read_config()
+        .and_then(|raw| ConfigRecord::decode(&raw));
+    let theme = conn.get_led_theme().or_else(|| cfg.as_ref().map(|c| c.active_theme));
+    let cur_slot = cfg.as_ref().map(|c| c.cur_slot as usize + 1);
+    let slot_name = cfg
+        .as_ref()
+        .map(|c| c.slots[(c.cur_slot as usize).min(2)].name.clone());
+
+    if as_json {
+        let payload = serde_json::json!({
+            "connected": true,
+            "model": conn.info.model_name,
+            "transport": conn.info.transport.short_label(),
+            "device_path": conn.info.device_path,
+            "pid": format!("0x{:04x}", conn.info.pid),
+            "firmware": conn.info.firmware,
+            "dongle_firmware": conn.info.dongle_firmware,
+            "battery": conn.info.battery,
+            "can_write_config": conn.info.can_write_config,
+            "active_slot": cur_slot,
+            "active_slot_name": slot_name,
+            "rgb_theme": theme.map(|t| t.label()),
+        });
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+    } else {
+        println!("Model:      {}", conn.info.model_name);
+        println!("Transport:  {}", conn.info.transport.label());
+        println!("Device:     {} (PID 0x{:04x})", conn.info.device_path, conn.info.pid);
+        println!("Firmware:   {}", conn.info.firmware);
+        if let Some(ref dfw) = conn.info.dongle_firmware {
+            println!("Dongle FW:  {dfw}");
+        }
+        if let Some(bat) = conn.info.battery {
+            println!("Battery:    {bat}%");
+        }
+        if let Some(slot) = cur_slot {
+            println!(
+                "Slot:       S{slot} ({})",
+                slot_name.as_deref().unwrap_or("—")
+            );
+        }
+        if let Some(t) = theme {
+            println!("RGB Theme:  {}", t.label());
+        }
+    }
+    0
+}
+
+fn run_battery(as_json: bool) -> i32 {
+    let Some(mut conn) = ControllerConnection::auto_connect() else {
+        if as_json {
+            let payload = serde_json::json!({
+                "text": "—",
+                "percentage": 0,
+                "tooltip": "8BitDo Ultimate 2: Disconnected",
+                "class": "disconnected",
+            });
+            println!("{payload}");
+        } else {
+            println!("disconnected");
+        }
+        return 1;
+    };
+
+    if conn.info.battery.is_none() {
+        let _ = conn.refresh_battery();
+    }
+    // Poll briefly so DInput battery byte is populated if available
+    for _ in 0..5 {
+        if conn.info.battery.is_some() {
+            break;
+        }
+        conn.poll_live_input();
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let bat = conn.info.battery;
+    if as_json {
+        let (text, pct, class) = match bat {
+            Some(b) if b <= 15 => (format!("{b}%"), b, "critical"),
+            Some(b) if b <= 30 => (format!("{b}%"), b, "warning"),
+            Some(b) => (format!("{b}%"), b, "good"),
+            None => ("USB".to_string(), 100, "wired"),
+        };
+        let tooltip = match bat {
+            Some(b) => format!(
+                "{} ({}) — {}%",
+                conn.info.model_name,
+                conn.info.transport.short_label(),
+                b
+            ),
+            None => format!(
+                "{} ({}) — Battery N/A",
+                conn.info.model_name,
+                conn.info.transport.short_label()
+            ),
+        };
+        let payload = serde_json::json!({
+            "text": text,
+            "percentage": pct,
+            "tooltip": tooltip,
+            "class": class,
+        });
+        println!("{payload}");
+    } else if let Some(b) = bat {
+        println!("{b}%");
+    } else {
+        println!("unknown");
+    }
+    0
+}
+
+fn run_set_slot(slot: usize) -> i32 {
+    let Some(mut conn) = ControllerConnection::auto_connect() else {
+        eprintln!("No 8BitDo Ultimate 2 controller connected.");
+        return 1;
+    };
+    if !conn.info.can_write_config {
+        eprintln!("Connected controller is read-only ({}).", conn.info.model_name);
+        return 1;
+    }
+    match conn.switch_profile(slot) {
+        Ok(()) => {
+            println!("Switched active profile to S{}", slot + 1);
+            0
+        }
+        Err(e) => {
+            eprintln!("Failed to switch profile: {e}");
+            1
+        }
+    }
+}
+
+fn run_set_rgb(theme: LedTheme) -> i32 {
+    let Some(mut conn) = ControllerConnection::auto_connect() else {
+        eprintln!("No 8BitDo Ultimate 2 controller connected.");
+        return 1;
+    };
+    if !conn.info.can_write_config {
+        eprintln!("Connected controller is read-only ({}).", conn.info.model_name);
+        return 1;
+    }
+    match conn.set_led_theme(theme) {
+        Ok(()) => {
+            println!("Set RGB theme to {}", theme.label());
+            0
+        }
+        Err(e) => {
+            eprintln!("Failed to set RGB theme: {e}");
+            1
+        }
+    }
+}
+
+fn run_export_slot(slot: usize, path: &Path) -> i32 {
+    let Some(mut conn) = ControllerConnection::auto_connect() else {
+        eprintln!("No 8BitDo Ultimate 2 controller connected.");
+        return 1;
+    };
+    let Some(raw) = conn.read_config() else {
+        eprintln!("Failed to read configuration from controller.");
+        return 1;
+    };
+    let Some(mut cfg) = ConfigRecord::decode(&raw) else {
+        eprintln!("Failed to decode controller configuration.");
+        return 1;
+    };
+    conn.load_all_macros(&mut cfg);
+    let json = match cfg.slots[slot.min(2)].to_json_pretty() {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("Serialization error: {e}");
+            return 1;
+        }
+    };
+    if let Err(e) = fs::write(path, json) {
+        eprintln!("Failed to write {}: {e}", path.display());
+        return 1;
+    }
+    println!("Exported S{} to {}", slot + 1, path.display());
+    0
+}
+
+fn run_import_slot(slot: usize, path: &Path) -> i32 {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("Failed to read {}: {e}", path.display());
+            return 1;
+        }
+    };
+    let imported = match ProfileSlot::from_json(&text) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Invalid profile JSON: {e}");
+            return 1;
+        }
+    };
+    let Some(mut conn) = ControllerConnection::auto_connect() else {
+        eprintln!("No 8BitDo Ultimate 2 controller connected.");
+        return 1;
+    };
+    if !conn.info.can_write_config {
+        eprintln!("Connected controller is read-only.");
+        return 1;
+    }
+    let raw = conn.read_config();
+    let mut cfg = raw
+        .as_deref()
+        .and_then(ConfigRecord::decode)
+        .unwrap_or_default();
+    cfg.slots[slot.min(2)] = imported;
+    let encoded = cfg.encode_with_size(raw.as_deref(), conn.cfg_size);
+    if let Err(e) = conn.write_config(&encoded) {
+        eprintln!("Failed to write config: {e}");
+        return 1;
+    }
+    let _ = conn.save_all_macros(&cfg);
+    println!("Imported {} into S{} and synced to controller", path.display(), slot + 1);
+    0
+}
+
+fn run_backup(path: &Path) -> i32 {
+    let Some(mut conn) = ControllerConnection::auto_connect() else {
+        eprintln!("No 8BitDo Ultimate 2 controller connected.");
+        return 1;
+    };
+    let Some(raw) = conn.read_config() else {
+        eprintln!("Failed to read configuration from controller.");
+        return 1;
+    };
+    let Some(mut cfg) = ConfigRecord::decode(&raw) else {
+        eprintln!("Failed to decode controller configuration.");
+        return 1;
+    };
+    conn.load_all_macros(&mut cfg);
+    match cfg.to_json_pretty() {
+        Ok(json) => match fs::write(path, json) {
+            Ok(()) => {
+                println!("Backed up all 3 slots to {}", path.display());
+                0
+            }
+            Err(e) => {
+                eprintln!("Failed to write {}: {e}", path.display());
+                1
+            }
+        },
+        Err(e) => {
+            eprintln!("Serialization error: {e}");
+            1
+        }
+    }
+}
+
+fn run_restore(path: &Path) -> i32 {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("Failed to read {}: {e}", path.display());
+            return 1;
+        }
+    };
+    let cfg = match ConfigRecord::from_json(&text) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Invalid backup JSON: {e}");
+            return 1;
+        }
+    };
+    let Some(mut conn) = ControllerConnection::auto_connect() else {
+        eprintln!("No 8BitDo Ultimate 2 controller connected.");
+        return 1;
+    };
+    if !conn.info.can_write_config {
+        eprintln!("Connected controller is read-only.");
+        return 1;
+    }
+    let base = conn.read_config();
+    let encoded = cfg.encode_with_size(base.as_deref(), conn.cfg_size);
+    if let Err(e) = conn.write_config(&encoded) {
+        eprintln!("Failed to restore config: {e}");
+        return 1;
+    }
+    let _ = conn.save_all_macros(&cfg);
+    println!("Restored full controller configuration from {}", path.display());
+    0
+}
+
+fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
+    let path = rules_path.unwrap_or_else(default_rules_path);
+    let cfg = match load_watch_config(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    println!(
+        "Watching {} rule(s) from {} every {}s (Ctrl+C to stop)...",
+        cfg.rules.len(),
+        path.display(),
+        interval_secs
+    );
+
+    let mut conn: Option<ControllerConnection> = ControllerConnection::auto_connect();
+    let mut last_applied: Option<(usize, Option<LedTheme>)> = None;
+
+    loop {
+        if let Some(ref mut c) = conn {
+            if !c.check_device_present() {
+                eprintln!("[watch] Controller disconnected; waiting for reconnect...");
+                conn = None;
+                last_applied = None;
+            }
+        } else {
+            conn = ControllerConnection::auto_connect();
+            if let Some(ref c) = conn {
+                println!("[watch] Connected to {} ({})", c.info.model_name, c.info.transport.short_label());
+            }
+        }
+
+        if let Some(ref mut c) = conn {
+            let procs = read_running_process_strings();
+            let (target_slot, target_rgb, reason) = match match_watch_rule(&cfg, &procs) {
+                Some(rule) => (
+                    rule.slot.saturating_sub(1).min(2) as usize,
+                    rule.rgb.as_deref().and_then(|r| parse_rgb_theme(r).ok()),
+                    format!("matched '{}'", rule.process),
+                ),
+                None => (
+                    cfg.default_slot.saturating_sub(1).min(2) as usize,
+                    cfg.default_rgb
+                        .as_deref()
+                        .and_then(|r| parse_rgb_theme(r).ok()),
+                    "default".to_string(),
+                ),
+            };
+
+            let desired = (target_slot, target_rgb);
+            if last_applied != Some(desired) && c.switch_profile(target_slot).is_ok() {
+                if let Some(theme) = target_rgb {
+                    let _ = c.set_led_theme(theme);
+                }
+                println!(
+                    "[watch] Switched to S{}{} ({reason})",
+                    target_slot + 1,
+                    target_rgb
+                        .map(|t| format!(" + RGB {}", t.label()))
+                        .unwrap_or_default()
+                );
+                last_applied = Some(desired);
+            }
+        }
+
+        thread::sleep(Duration::from_secs(interval_secs));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_empty_launches_gui() {
+        assert_eq!(parse_args(&[]).unwrap(), None);
+    }
+
+    #[test]
+    fn parse_status_and_battery_json() {
+        assert_eq!(
+            parse_args(&s(&["--status", "--json"])).unwrap(),
+            Some(CliCommand::Status { json: true })
+        );
+        assert_eq!(
+            parse_args(&s(&["--battery", "--json"])).unwrap(),
+            Some(CliCommand::Battery { json: true })
+        );
+    }
+
+    #[test]
+    fn parse_slot_and_rgb() {
+        assert_eq!(
+            parse_args(&s(&["--slot", "2"])).unwrap(),
+            Some(CliCommand::SetSlot(1))
+        );
+        assert_eq!(
+            parse_args(&s(&["--rgb", "tracing"])).unwrap(),
+            Some(CliCommand::SetRgb(LedTheme::Hotwheel))
+        );
+        assert!(parse_args(&s(&["--slot", "9"])).is_err());
+        assert!(parse_args(&s(&["--rgb", "invalid"])).is_err());
+    }
+
+    #[test]
+    fn parse_watch_with_interval() {
+        assert_eq!(
+            parse_args(&s(&["--watch", "/tmp/r.json", "--interval", "5"])).unwrap(),
+            Some(CliCommand::Watch {
+                rules_path: Some(PathBuf::from("/tmp/r.json")),
+                interval_secs: 5,
+            })
+        );
+    }
+
+    #[test]
+    fn watch_rule_matching_case_insensitive() {
+        let cfg = WatchConfig::default();
+        let procs = vec!["steam".to_string(), "/games/eldenring.exe".to_string()];
+        let m = match_watch_rule(&cfg, &procs).expect("should match eldenring");
+        assert_eq!(m.slot, 1);
+        assert_eq!(m.rgb.as_deref(), Some("fire"));
+
+        let none = match_watch_rule(&cfg, &["bash".to_string(), "firefox".to_string()]);
+        assert!(none.is_none());
+    }
+}

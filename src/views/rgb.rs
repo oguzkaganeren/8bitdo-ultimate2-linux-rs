@@ -24,6 +24,24 @@ fn dual_tone_24(left: u32, right: u32) -> [u32; 24] {
     std::array::from_fn(|i| if i < 12 { left } else { right })
 }
 
+fn lerp_rgb(c1: u32, c2: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let r1 = ((c1 >> 16) & 0xFF) as f32;
+    let g1 = ((c1 >> 8) & 0xFF) as f32;
+    let b1 = (c1 & 0xFF) as f32;
+    let r2 = ((c2 >> 16) & 0xFF) as f32;
+    let g2 = ((c2 >> 8) & 0xFF) as f32;
+    let b2 = (c2 & 0xFF) as f32;
+    let r = (r1 + (r2 - r1) * t).round().clamp(0.0, 255.0) as u32;
+    let g = (g1 + (g2 - g1) * t).round().clamp(0.0, 255.0) as u32;
+    let b = (b1 + (b2 - b1) * t).round().clamp(0.0, 255.0) as u32;
+    (r << 16) | (g << 8) | b
+}
+
+fn gradient_24(start: u32, end: u32) -> [u32; 24] {
+    std::array::from_fn(|i| lerp_rgb(start, end, i as f32 / 23.0))
+}
+
 fn active_editable_color(app: &UltimateApp) -> u32 {
     if app.rgb_tab == RgbModeTab::Custom {
         return app.rgb_brush_color;
@@ -601,6 +619,67 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                         .gap(px(4.0))
                                         .child(
                                             div()
+                                                .id("led-mirror-toggle")
+                                                .px(px(7.0))
+                                                .py(px(2.0))
+                                                .rounded(px(2.0))
+                                                .bg(if app.rgb_mirror_mode {
+                                                    accent_blue_dim()
+                                                } else {
+                                                    bg_control()
+                                                })
+                                                .border_1()
+                                                .border_color(if app.rgb_mirror_mode {
+                                                    accent_blue()
+                                                } else {
+                                                    border_keycap()
+                                                })
+                                                .cursor_pointer()
+                                                .hover(|s| s.border_color(accent_blue()))
+                                                .text_size(px(9.0))
+                                                .font_family(mono_font())
+                                                .text_color(if app.rgb_mirror_mode {
+                                                    accent_blue()
+                                                } else {
+                                                    text_muted()
+                                                })
+                                                .child(if app.rgb_mirror_mode {
+                                                    "MIRROR: ON"
+                                                } else {
+                                                    "MIRROR"
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.rgb_mirror_mode = !this.rgb_mirror_mode;
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("led-preset-gradient")
+                                                .px(px(7.0))
+                                                .py(px(2.0))
+                                                .rounded(px(2.0))
+                                                .bg(bg_control())
+                                                .border_1()
+                                                .border_color(border_keycap())
+                                                .cursor_pointer()
+                                                .hover(|s| s.border_color(accent_blue()))
+                                                .text_size(px(9.0))
+                                                .font_family(mono_font())
+                                                .text_color(accent_blue())
+                                                .child("GRADIENT")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let c1 = this.rgb_brush_color;
+                                                    let c2 = this.current_slot().led_dynamic_bg;
+                                                    this.current_slot_mut().led_custom =
+                                                        gradient_24(c1, c2);
+                                                    this.config.active_theme = LedTheme::Custom;
+                                                    this.rgb_tab = RgbModeTab::Custom;
+                                                    this.apply_led_now(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            div()
                                                 .id("led-preset-fill")
                                                 .px(px(7.0))
                                                 .py(px(2.0))
@@ -726,7 +805,12 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                         .child(format!("{:02}", i + 1))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             let brush = this.rgb_brush_color;
-                                            this.current_slot_mut().led_custom[i] = brush;
+                                            let mirror = this.rgb_mirror_mode;
+                                            let leds = &mut this.current_slot_mut().led_custom;
+                                            leds[i] = brush;
+                                            if mirror {
+                                                leds[(i + 12) % 24] = brush;
+                                            }
                                             this.config.active_theme = LedTheme::Custom;
                                             this.rgb_tab = RgbModeTab::Custom;
                                             this.apply_led_now(cx);

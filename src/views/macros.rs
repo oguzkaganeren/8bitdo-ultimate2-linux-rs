@@ -592,28 +592,115 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                             )
                             .child(
                                 div()
-                                    .id("step-delete-btn")
-                                    .px(px(8.0))
-                                    .py(px(3.0))
-                                    .rounded(px(2.0))
-                                    .bg(rgb(0x2a1418))
-                                    .border_1()
-                                    .border_color(accent_red())
-                                    .cursor_pointer()
-                                    .text_size(px(10.0))
-                                    .font_family(mono_font())
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(accent_red())
-                                    .child("DELETE STEP")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let steps =
-                                            &mut this.current_slot_mut().macros[sel_macro].steps;
-                                        if step_idx < steps.len() {
-                                            steps.remove(step_idx);
-                                            this.selected_macro_step = None;
-                                            this.mark_dirty(cx);
-                                        }
-                                    })),
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(
+                                        div()
+                                            .id("step-move-left")
+                                            .px(px(7.0))
+                                            .py(px(3.0))
+                                            .rounded(px(2.0))
+                                            .bg(bg_card())
+                                            .border_1()
+                                            .border_color(border_keycap())
+                                            .cursor_pointer()
+                                            .hover(|s| s.border_color(accent_blue()))
+                                            .text_size(px(10.0))
+                                            .font_family(mono_font())
+                                            .text_color(text_primary())
+                                            .child("◀")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let steps = &mut this.current_slot_mut().macros
+                                                    [sel_macro]
+                                                    .steps;
+                                                if step_idx > 0 && step_idx < steps.len() {
+                                                    steps.swap(step_idx - 1, step_idx);
+                                                    this.selected_macro_step = Some(step_idx - 1);
+                                                    this.mark_dirty(cx);
+                                                }
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("step-move-right")
+                                            .px(px(7.0))
+                                            .py(px(3.0))
+                                            .rounded(px(2.0))
+                                            .bg(bg_card())
+                                            .border_1()
+                                            .border_color(border_keycap())
+                                            .cursor_pointer()
+                                            .hover(|s| s.border_color(accent_blue()))
+                                            .text_size(px(10.0))
+                                            .font_family(mono_font())
+                                            .text_color(text_primary())
+                                            .child("▶")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let steps = &mut this.current_slot_mut().macros
+                                                    [sel_macro]
+                                                    .steps;
+                                                if step_idx + 1 < steps.len() {
+                                                    steps.swap(step_idx, step_idx + 1);
+                                                    this.selected_macro_step = Some(step_idx + 1);
+                                                    this.mark_dirty(cx);
+                                                }
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("step-dup-btn")
+                                            .px(px(7.0))
+                                            .py(px(3.0))
+                                            .rounded(px(2.0))
+                                            .bg(bg_card())
+                                            .border_1()
+                                            .border_color(border_keycap())
+                                            .cursor_pointer()
+                                            .hover(|s| s.border_color(accent_blue()))
+                                            .text_size(px(10.0))
+                                            .font_family(mono_font())
+                                            .text_color(accent_blue())
+                                            .child("DUP")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let steps = &mut this.current_slot_mut().macros
+                                                    [sel_macro]
+                                                    .steps;
+                                                if step_idx < steps.len() && steps.len() < 200 {
+                                                    let cloned = steps[step_idx].clone();
+                                                    steps.insert(step_idx + 1, cloned);
+                                                    this.selected_macro_step = Some(step_idx + 1);
+                                                    this.mark_dirty(cx);
+                                                }
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("step-delete-btn")
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(px(2.0))
+                                            .bg(rgb(0x2a1418))
+                                            .border_1()
+                                            .border_color(accent_red())
+                                            .cursor_pointer()
+                                            .text_size(px(10.0))
+                                            .font_family(mono_font())
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(accent_red())
+                                            .child("DELETE")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let steps = &mut this.current_slot_mut().macros
+                                                    [sel_macro]
+                                                    .steps;
+                                                if step_idx < steps.len() {
+                                                    steps.remove(step_idx);
+                                                    this.selected_macro_step = None;
+                                                    this.mark_dirty(cx);
+                                                }
+                                            })),
+                                    ),
                             ),
                     )
                 })

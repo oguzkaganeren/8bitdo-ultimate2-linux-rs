@@ -2,6 +2,10 @@ use crate::device::{
     discover_devices, ControllerConnection, DeviceInfo, DiscoveredDevice, Transport,
 };
 use crate::model::*;
+use crate::presets::{
+    build_preset, delete_library_profile, list_library_profiles, load_full_backup,
+    load_slot_from_library, save_full_backup, save_slot_to_library, LibraryEntry,
+};
 use crate::protocol::{
     ConfigRecord, DInputState, LedTheme, MacroStep, ProfileSlot, COMBO_BITS,
 };
@@ -10,8 +14,17 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::VecDeque;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
+
+const MAX_UNDO_HISTORY: usize = 32;
+
+fn send_desktop_notification(title: &str, body: &str) {
+    let _ = Command::new("notify-send")
+        .args(["-a", "8BitDo Ultimate 2", "-u", "normal", title, body])
+        .spawn();
+}
 
 pub struct UltimateApp {
     pub focus_handle: FocusHandle,
@@ -27,10 +40,16 @@ pub struct UltimateApp {
     pub prev_recorded_bits: u16,
     pub rgb_brush_color: u32,
     pub rgb_edit_bg: bool,
+    pub rgb_mirror_mode: bool,
     pub imu_simulate: bool,
+    pub imu_live_hardware: bool,
+    pub low_battery_notified: bool,
     pub editing_profile_idx: Option<usize>,
     pub editing_name_buf: String,
     pub config: ConfigRecord,
+    pub undo_stack: Vec<ConfigRecord>,
+    pub redo_stack: Vec<ConfigRecord>,
+    pub library_entries: Vec<LibraryEntry>,
     pub connection: Option<ControllerConnection>,
     pub discovered_devices: Vec<DiscoveredDevice>,
     pub device_info: DeviceInfo,
@@ -111,10 +130,16 @@ impl UltimateApp {
             prev_recorded_bits: 0,
             rgb_brush_color: 0x5ac8fa,
             rgb_edit_bg: false,
+            rgb_mirror_mode: false,
             imu_simulate: false,
+            imu_live_hardware: false,
+            low_battery_notified: false,
             editing_profile_idx: None,
             editing_name_buf: String::new(),
             config: ConfigRecord::default(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            library_entries: list_library_profiles(),
             connection: None,
             discovered_devices: Vec::new(),
             device_info: DeviceInfo::default(),
@@ -154,12 +179,20 @@ impl UltimateApp {
                         }
                     }
 
-                    // Hot-unplug check (~1x/sec)
+                    // Hot-unplug check (~1x/sec) and periodic battery refresh (~15s)
                     let mut unplugged = false;
                     if let Some(ref mut conn) = app.connection {
                         if ticks.is_multiple_of(60) && !conn.check_device_present() {
                             unplugged = true;
                         } else {
+                            if ticks.is_multiple_of(900) && !app.recording_macro {
+                                if let Some(bat) = conn.refresh_battery() {
+                                    if app.device_info.battery != Some(bat) {
+                                        app.device_info.battery = Some(bat);
+                                        needs_notify = true;
+                                    }
+                                }
+                            }
                             let changed = conn.poll_live_input();
                             if conn.is_disconnected() {
                                 unplugged = true;
@@ -193,10 +226,10 @@ impl UltimateApp {
                                     }
                                 }
 
-                                // Live Macro Recording
+                                // Live Macro Recording (captures presses and release gaps)
                                 if app.recording_macro {
                                     let bits = live_state_to_macro_bits(&st);
-                                    if bits != 0 && bits != app.prev_recorded_bits {
+                                    if bits != app.prev_recorded_bits {
                                         let now = Instant::now();
                                         let dt = app
                                             .last_record_at
@@ -211,20 +244,33 @@ impl UltimateApp {
                                         let sel = app.selected_macro.min(3);
                                         let slot_idx = (app.config.cur_slot as usize).min(2);
                                         let steps = &mut app.config.slots[slot_idx].macros[sel].steps;
-                                        if steps.len() < 200 {
+                                        if bits != 0 && steps.len() < 200 {
                                             steps.push(MacroStep {
                                                 duration_ms: dt,
                                                 buttons: bits,
                                                 ..Default::default()
                                             });
                                             app.dirty = true;
+                                        } else if bits == 0 && !steps.is_empty() {
+                                            // Update previous step's actual hold duration on release
+                                            if let Some(last) = steps.last_mut() {
+                                                last.duration_ms = dt;
+                                                app.dirty = true;
+                                            }
                                         }
                                     }
                                     app.prev_recorded_bits = bits;
                                 }
 
-                                // Optional stick-derived IMU preview (only when explicitly enabled)
-                                if app.imu_simulate {
+                                // Real 6-axis IMU telemetry from DInput reports (or optional stick preview)
+                                if let Some(sample) = st.imu {
+                                    app.imu_live_hardware = true;
+                                    if app.imu_history.len() >= 48 {
+                                        app.imu_history.pop_front();
+                                    }
+                                    app.imu_history.push_back(sample);
+                                } else if app.imu_simulate {
+                                    app.imu_live_hardware = false;
                                     let gx = rx * 180.0;
                                     let gy = ry * 180.0;
                                     let gz = lx * 120.0;
@@ -240,6 +286,20 @@ impl UltimateApp {
 
                                 app.live_state = Some(st);
                                 app.device_info.battery = conn.info.battery;
+                                if let Some(bat) = conn.info.battery {
+                                    if bat <= 15 && !app.low_battery_notified {
+                                        app.low_battery_notified = true;
+                                        send_desktop_notification(
+                                            "Controller Battery Low",
+                                            &format!(
+                                                "{} battery is at {}%. Connect USB or dock to charge.",
+                                                app.device_info.model_name, bat
+                                            ),
+                                        );
+                                    } else if bat >= 25 {
+                                        app.low_battery_notified = false;
+                                    }
+                                }
                                 needs_notify = true;
                             }
                         }
@@ -279,6 +339,105 @@ impl UltimateApp {
     pub fn current_slot_mut(&mut self) -> &mut ProfileSlot {
         let idx = (self.config.cur_slot as usize).min(2);
         &mut self.config.slots[idx]
+    }
+
+    pub fn push_undo_snapshot(&mut self) {
+        if self.undo_stack.len() >= MAX_UNDO_HISTORY {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(self.config.clone());
+        self.redo_stack.clear();
+    }
+
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(prev) = self.undo_stack.pop() {
+            self.redo_stack.push(self.config.clone());
+            self.config = prev;
+            self.dirty = true;
+            self.set_toast("Undid last change (Ctrl+Z)", cx);
+        } else {
+            self.set_toast("Nothing to undo", cx);
+        }
+    }
+
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        if let Some(next) = self.redo_stack.pop() {
+            self.undo_stack.push(self.config.clone());
+            self.config = next;
+            self.dirty = true;
+            self.set_toast("Redid change (Ctrl+Y)", cx);
+        } else {
+            self.set_toast("Nothing to redo", cx);
+        }
+    }
+
+    pub fn refresh_library(&mut self) {
+        self.library_entries = list_library_profiles();
+    }
+
+    pub fn save_slot_to_library(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let s = idx.min(2);
+        let slot_name = self.config.slots[s].name.clone();
+        match save_slot_to_library(&self.config.slots[s]) {
+            Ok(path) => {
+                self.refresh_library();
+                self.set_toast(format!("Saved '{}' to library ({})", slot_name, path.display()), cx);
+            }
+            Err(e) => self.set_toast(e, cx),
+        }
+    }
+
+    pub fn load_library_into_slot(&mut self, path: &Path, dst_slot: usize, cx: &mut Context<Self>) {
+        let dst = dst_slot.min(2);
+        match load_slot_from_library(path) {
+            Ok(loaded) => {
+                self.push_undo_snapshot();
+                let name = loaded.name.clone();
+                self.config.slots[dst] = loaded;
+                self.dirty = true;
+                self.set_toast(format!("Loaded '{}' into S{}", name, dst + 1), cx);
+            }
+            Err(e) => self.set_toast(e, cx),
+        }
+    }
+
+    pub fn delete_library_entry(&mut self, path: &Path, cx: &mut Context<Self>) {
+        match delete_library_profile(path) {
+            Ok(()) => {
+                self.refresh_library();
+                self.set_toast("Deleted profile from library", cx);
+            }
+            Err(e) => self.set_toast(e, cx),
+        }
+    }
+
+    pub fn apply_builtin_preset(&mut self, preset_id: &str, dst_slot: usize, cx: &mut Context<Self>) {
+        let dst = dst_slot.min(2);
+        self.push_undo_snapshot();
+        let preset = build_preset(preset_id);
+        let name = preset.name.clone();
+        self.config.slots[dst] = preset;
+        self.dirty = true;
+        self.set_toast(format!("Applied preset '{}' to S{}", name, dst + 1), cx);
+    }
+
+    pub fn backup_all_slots(&mut self, cx: &mut Context<Self>) {
+        match save_full_backup(&self.config) {
+            Ok(path) => self.set_toast(format!("Full 3-slot backup saved to {}", path.display()), cx),
+            Err(e) => self.set_toast(e, cx),
+        }
+    }
+
+    pub fn restore_all_slots(&mut self, cx: &mut Context<Self>) {
+        match load_full_backup() {
+            Ok(restored) => {
+                self.push_undo_snapshot();
+                self.config = restored;
+                self.dirty = true;
+                self.set_toast("Restored all 3 slots from backup (Apply to flash)", cx);
+            }
+            Err(e) => self.set_toast(e, cx),
+        }
     }
 
     pub fn mark_dirty(&mut self, cx: &mut Context<Self>) {
@@ -358,9 +517,10 @@ impl UltimateApp {
 
     pub fn commit_rename_profile(&mut self, cx: &mut Context<Self>) {
         if let Some(idx) = self.editing_profile_idx.take() {
-            let trimmed = self.editing_name_buf.trim();
-            if !trimmed.is_empty() {
-                self.config.slots[idx.min(2)].name = trimmed.chars().take(15).collect();
+            let new_name: String = self.editing_name_buf.trim().chars().take(15).collect();
+            if !new_name.is_empty() {
+                self.push_undo_snapshot();
+                self.config.slots[idx.min(2)].name = new_name;
                 self.dirty = true;
                 self.set_toast(format!("Renamed Slot {}", idx + 1), cx);
                 return;
@@ -375,6 +535,7 @@ impl UltimateApp {
         if src == dst {
             return;
         }
+        self.push_undo_snapshot();
         let mut cloned = self.config.slots[src].clone();
         cloned.name = format!("{} Copy", cloned.name.chars().take(10).collect::<String>());
         self.config.slots[dst] = cloned;
@@ -407,6 +568,7 @@ impl UltimateApp {
         match fs::read_to_string(&path) {
             Ok(text) => match ProfileSlot::from_json(&text) {
                 Ok(imported) => {
+                    self.push_undo_snapshot();
                     self.config.slots[s] = imported;
                     self.dirty = true;
                     self.set_toast(format!("Imported {} into S{}", path.display(), s + 1), cx);
@@ -601,6 +763,14 @@ impl UltimateApp {
         let key = event.keystroke.key.as_str();
         if (mods.control || mods.platform) && key == "s" {
             self.sync_to_controller(cx);
+        } else if (mods.control || mods.platform) && key == "z" {
+            if mods.shift {
+                self.redo(cx);
+            } else {
+                self.undo(cx);
+            }
+        } else if (mods.control || mods.platform) && key == "y" {
+            self.redo(cx);
         } else if !mods.control && !mods.alt && !mods.platform {
             match key {
                 "1" => self.select_profile(0, cx),

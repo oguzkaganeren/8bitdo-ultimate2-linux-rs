@@ -12,10 +12,11 @@ use crate::protocol::{
     build_request, crc16_modbus, decode_macro_steps, encode_macro_steps, led_section_offsets,
     parse_dinput, parse_reply, ConfigRecord, DInputState, LedTheme, MacroStep, ANSWER_PAD,
     ANSWER_VERSION, CFG_SIZE, CFG_SIZE_U2_BT, CHUNK, CMD_COMMIT, CMD_GET_THEME, CMD_INFO,
-    CMD_MACRO_ERASE, CMD_MACRO_READ, CMD_MACRO_WRITE, CMD_READ, CMD_REPORT, CMD_SET_THEME,
-    CMD_WRITE, COMMIT_KEY, COMMIT_KEY_BT, MACRO_AREA, MACRO_CHUNK, MODEL_U2_BT_DONGLE,
-    MODEL_U2_BT_WIRED, PID_24G, PID_24G_DONGLE, PID_24G_IDLE, PID_BT_CONFIG, PID_BT_XINPUT,
-    PID_U2_DINPUT, PID_U2_DONGLE, PID_U2_USB_XINPUT, QUERY_PAD, QUERY_VERSION, REPORT_SIZE, VID,
+    CMD_LIVE, CMD_MACRO_ERASE, CMD_MACRO_READ, CMD_MACRO_WRITE, CMD_READ, CMD_REPORT,
+    CMD_SET_THEME, CMD_WRITE, COMMIT_KEY, COMMIT_KEY_BT, MACRO_AREA, MACRO_CHUNK,
+    MODEL_U2_BT_DONGLE, MODEL_U2_BT_WIRED, PID_24G, PID_24G_DONGLE, PID_24G_IDLE, PID_BT_CONFIG,
+    PID_BT_XINPUT, PID_U2_DINPUT, PID_U2_DONGLE, PID_U2_USB_XINPUT, QUERY_PAD, QUERY_VERSION,
+    REPORT_SIZE, VID,
 };
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
@@ -136,6 +137,30 @@ fn find_input_node_by_prefix(usb_dir: &Path, prefix: &str) -> Option<PathBuf> {
         if let Ok(target) = fs::canonicalize(path.join("device")) {
             if target.starts_with(&usb_canon) {
                 return Some(PathBuf::from(format!("/dev/input/{name}")));
+            }
+        }
+    }
+    None
+}
+
+/// Look up a Linux kernel `/sys/class/power_supply` battery matching an 8BitDo HID device (e.g. Bluetooth HID Battery service).
+fn read_sysfs_battery_for_8bitdo() -> Option<u8> {
+    let entries = fs::read_dir("/sys/class/power_supply").ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        let model = read_string(p.join("model_name")).to_ascii_lowercase();
+        let uevent = read_string(p.join("device/uevent")).to_ascii_lowercase();
+        let is_8bitdo = name.contains("2dc8")
+            || model.contains("8bitdo")
+            || uevent.contains("2dc8")
+            || uevent.contains("8bitdo");
+        if !is_8bitdo {
+            continue;
+        }
+        if let Ok(cap) = read_string(p.join("capacity")).trim().parse::<u8>() {
+            if cap <= 100 {
+                return Some(cap);
             }
         }
     }
@@ -654,6 +679,27 @@ impl ControllerConnection {
         None
     }
 
+    /// Query live battery percentage via vendor `CMD_LIVE` (`0x0003`, 24-byte telemetry payload).
+    /// Works on Ultimate 2 USB and 2.4GHz XInput (`2dc8:310b`, `0x600F`/`0x6011`) where `QUERY_PAD` is unsupported.
+    pub fn refresh_battery(&mut self) -> Option<u8> {
+        if self.info.can_write_config {
+            if let Some(live) = self.request(CMD_LIVE, 0, &[], 0, 0, None, 250) {
+                if live.len() >= 24 {
+                    let pct = live[23] & 0x7F;
+                    if pct <= 100 {
+                        self.info.battery = Some(pct);
+                        return Some(pct);
+                    }
+                }
+            }
+        }
+        if let Some(cap) = read_sysfs_battery_for_8bitdo() {
+            self.info.battery = Some(cap);
+            return Some(cap);
+        }
+        self.info.battery
+    }
+
     pub fn query_versions(&mut self) {
         if let Some(info_data) = self.request(CMD_INFO, 0, &[], 0, 0, None, 400) {
             if info_data.len() >= 2 {
@@ -669,11 +715,12 @@ impl ControllerConnection {
                 let model_id = u16::from_le_bytes([info_data[4], info_data[5]]);
                 if matches!(model_id, MODEL_U2_BT_WIRED | MODEL_U2_BT_DONGLE) {
                     self.cfg_size = CFG_SIZE_U2_BT;
-                    self.info.model_name = if model_id == MODEL_U2_BT_DONGLE {
-                        "8BitDo Ultimate 2 Bluetooth (2.4GHz)".to_string()
+                    if model_id == MODEL_U2_BT_DONGLE {
+                        self.info.transport = Transport::Dongle24G;
+                        self.info.model_name = "8BitDo Ultimate 2 Bluetooth (2.4GHz)".to_string();
                     } else {
-                        "8BitDo Ultimate 2 Bluetooth (USB)".to_string()
-                    };
+                        self.info.model_name = "8BitDo Ultimate 2 Bluetooth (USB)".to_string();
+                    }
                 }
             }
         }
@@ -688,7 +735,9 @@ impl ControllerConnection {
             }
         }
         self.drain_hidraw();
-        if self.info.pid == PID_U2_DONGLE && self.write_report(QUERY_PAD).is_ok() {
+        if (self.info.pid == PID_U2_DONGLE || self.info.transport == Transport::Dongle24G)
+            && self.write_report(QUERY_PAD).is_ok()
+        {
             if let Some(r) = self.read_report(250) {
                 if r.starts_with(ANSWER_PAD) && r.len() >= 24 {
                     if r[18] <= 100 {
@@ -701,6 +750,9 @@ impl ControllerConnection {
                     self.info.edition = r[23];
                 }
             }
+        }
+        if self.info.battery.is_none() {
+            let _ = self.refresh_battery();
         }
     }
 

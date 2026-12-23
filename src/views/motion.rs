@@ -111,6 +111,106 @@ fn sparkline_panel(
         )
 }
 
+fn tilt_horizon_panel(latest_accel: [f32; 3]) -> impl IntoElement {
+    let ax = latest_accel[0];
+    let ay = latest_accel[1];
+    let az = latest_accel[2];
+    let roll_rad = ax.atan2(az.hypot(ay).max(0.001));
+    let pitch_rad = ay.atan2(az.hypot(ax).max(0.001));
+    let roll_deg = roll_rad.to_degrees().clamp(-90.0, 90.0);
+    let pitch_deg = pitch_rad.to_degrees().clamp(-90.0, 90.0);
+
+    div()
+        .w(px(164.0))
+        .p(px(12.0))
+        .rounded(px(4.0))
+        .bg(bg_card())
+        .border_1()
+        .border_color(border_subtle())
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .child(micro_header("TILT"))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_family(mono_font())
+                        .text_color(text_muted())
+                        .child("2D HORIZON"),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(74.0))
+                .rounded(px(2.0))
+                .bg(bg_main())
+                .border_1()
+                .border_color(border_subtle())
+                .relative()
+                .child(
+                    canvas(
+                        move |_bounds, _, _| (),
+                        move |bounds, (), window, _| {
+                            let ox = f32::from(bounds.origin.x);
+                            let oy = f32::from(bounds.origin.y);
+                            let w = f32::from(bounds.size.width).max(1.0);
+                            let h = f32::from(bounds.size.height).max(1.0);
+                            let cx = ox + w * 0.5;
+                            let cy = oy + h * 0.5;
+
+                            // Static center reticle
+                            let mut ret = PathBuilder::stroke(px(1.0));
+                            ret.move_to(point(px(cx - 10.0), px(cy)));
+                            ret.line_to(point(px(cx + 10.0), px(cy)));
+                            ret.move_to(point(px(cx), px(cy - 6.0)));
+                            ret.line_to(point(px(cx), px(cy + 6.0)));
+                            if let Ok(p) = ret.build() {
+                                window.paint_path(p, border_controller());
+                            }
+
+                            // Tilted horizon line
+                            let pitch_off = (pitch_deg / 60.0).clamp(-1.0, 1.0) * (h * 0.34);
+                            let half_len = w * 0.38;
+                            let dx = half_len * roll_rad.cos();
+                            let dy = half_len * roll_rad.sin();
+                            let mut hor = PathBuilder::stroke(px(2.0));
+                            hor.move_to(point(px(cx - dx), px(cy + pitch_off - dy)));
+                            hor.line_to(point(px(cx + dx), px(cy + pitch_off + dy)));
+                            if let Ok(p) = hor.build() {
+                                window.paint_path(p, accent_blue());
+                            }
+                        },
+                    )
+                    .size_full(),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .text_size(px(10.0))
+                .font_family(mono_font())
+                .child(
+                    div()
+                        .text_color(accent_blue())
+                        .child(format!("R {:+.0}°", roll_deg)),
+                )
+                .child(
+                    div()
+                        .text_color(accent_amber())
+                        .child(format!("P {:+.0}°", pitch_deg)),
+                ),
+        )
+}
+
 pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElement {
     let slot = app.current_slot();
     let sens = slot.sixaxis_sensitivity as u32;
@@ -154,11 +254,17 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     div()
                         .text_size(px(10.0))
                         .font_family(mono_font())
-                        .text_color(text_secondary())
-                        .child(if app.imu_simulate {
+                        .text_color(if app.imu_live_hardware {
+                            accent_blue()
+                        } else {
+                            text_secondary()
+                        })
+                        .child(if app.imu_live_hardware {
+                            "TELEMETRY SOURCE: LIVE HARDWARE 6-AXIS IMU (DINPUT) — Streaming real gyroscope & accelerometer."
+                        } else if app.imu_simulate {
                             "TELEMETRY SOURCE: STICK-DERIVED PREVIEW (SIMULATED) — Onboard gyro settings below write to flash."
                         } else {
-                            "TELEMETRY SOURCE: RAW IMU NOT STREAMED OVER XINPUT — Onboard gyro settings below write directly to flash."
+                            "TELEMETRY SOURCE: RAW IMU NOT STREAMED OVER XINPUT — Switch to DInput/BT for live IMU or toggle preview."
                         }),
                 )
                 .child(
@@ -200,14 +306,22 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                         })),
                 ),
         )
-        // Live Dual Sparklines (padbench style)
+        // Live Dual Sparklines + 2D Tilt Horizon
         .child(
             div()
                 .flex()
                 .flex_row()
                 .gap(px(12.0))
                 .child(sparkline_panel("GYROSCOPE (DEG/S)", "+/-250", gyro_samples, 250.0))
-                .child(sparkline_panel("ACCELEROMETER (G)", "+/-2.0G", accel_samples, 2.0)),
+                .child(sparkline_panel(
+                    "ACCELEROMETER (G)",
+                    "+/-2.0G",
+                    accel_samples.clone(),
+                    2.0,
+                ))
+                .child(tilt_horizon_panel(
+                    accel_samples.last().copied().unwrap_or([0.0, 0.0, 1.0]),
+                )),
         )
         // Configuration Bento Row
         .child(

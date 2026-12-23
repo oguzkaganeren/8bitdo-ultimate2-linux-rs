@@ -247,7 +247,7 @@ pub fn parse_reply(report: &[u8], cmd: u16) -> Option<(usize, &[u8])> {
 }
 
 /// Parsed live controller state (from DInput `2dc8:6012` OR Linux `/dev/input/js*`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DInputState {
     pub buttons: Vec<String>,
     pub lx: u8,
@@ -259,6 +259,8 @@ pub struct DInputState {
     pub hat_x: i8,
     pub hat_y: i8,
     pub battery: Option<u8>,
+    /// Optional 6-axis IMU sample `[gx, gy, gz (deg/s), ax, ay, az (g)]` from 34-byte DInput reports.
+    pub imu: Option<[f32; 6]>,
 }
 
 impl Default for DInputState {
@@ -274,6 +276,7 @@ impl Default for DInputState {
             hat_x: 0,
             hat_y: 0,
             battery: None,
+            imu: None,
         }
     }
 }
@@ -368,6 +371,18 @@ pub fn parse_dinput(report: &[u8]) -> Option<DInputState> {
         None
     };
 
+    let imu = if report.len() == 34 && report[15..27].iter().any(|&b| b != 0) {
+        let ax = i16::from_le_bytes([report[15], report[16]]) as f32 / 4096.0;
+        let ay = i16::from_le_bytes([report[17], report[18]]) as f32 / 4096.0;
+        let az = i16::from_le_bytes([report[19], report[20]]) as f32 / 4096.0;
+        let gx = i16::from_le_bytes([report[21], report[22]]) as f32 / 16.4;
+        let gy = i16::from_le_bytes([report[23], report[24]]) as f32 / 16.4;
+        let gz = i16::from_le_bytes([report[25], report[26]]) as f32 / 16.4;
+        Some([gx, gy, gz, ax, ay, az])
+    } else {
+        None
+    };
+
     Some(DInputState {
         buttons,
         lx: report[2],
@@ -379,6 +394,7 @@ pub fn parse_dinput(report: &[u8]) -> Option<DInputState> {
         hat_x,
         hat_y,
         battery,
+        imu,
     })
 }
 
@@ -1288,5 +1304,52 @@ mod tests {
         assert!(perfect < 0.01);
         let err = crate::app::circularity_error_pct(&[1.1; 16]).unwrap();
         assert!((err - 10.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn test_u2_bt_2768_layout_roundtrip() {
+        let mut cfg = ConfigRecord::default();
+        cfg.slots[1].led_dynamic_color = 0x0011_2233;
+        cfg.slots[1].led_dynamic_bg = 0x0044_5566;
+        cfg.slots[1].led_hotwheel_color = 0x00AA_BBCC;
+        cfg.slots[1].led_hotwheel_speed = 11;
+        cfg.slots[1].led_custom[0] = 0x00FF_00AA;
+        cfg.slots[1].led_custom[23] = 0x0000_FFEE;
+
+        let encoded = cfg.encode_with_size(None, CFG_SIZE_U2_BT);
+        assert_eq!(encoded.len(), CFG_SIZE_U2_BT);
+
+        let decoded = ConfigRecord::decode(&encoded).expect("should decode 2768B record");
+        assert_eq!(decoded.slots[1].led_dynamic_color, 0x0011_2233);
+        assert_eq!(decoded.slots[1].led_dynamic_bg, 0x0044_5566);
+        assert_eq!(decoded.slots[1].led_hotwheel_color, 0x00AA_BBCC);
+        assert_eq!(decoded.slots[1].led_hotwheel_speed, 11);
+        assert_eq!(decoded.slots[1].led_custom[0], 0x00FF_00AA);
+        assert_eq!(decoded.slots[1].led_custom[23], 0x0000_FFEE);
+    }
+
+    #[test]
+    fn test_dinput_34_byte_imu_extraction() {
+        let mut rep = [0u8; 34];
+        rep[0] = 0x01;
+        // az = +1.0g (4096), gx = +100 deg/s (1640)
+        rep[19..21].copy_from_slice(&4096i16.to_le_bytes());
+        rep[21..23].copy_from_slice(&1640i16.to_le_bytes());
+        let st = parse_dinput(&rep).expect("should parse 34-byte IMU report");
+        let imu = st.imu.expect("non-zero IMU payload should be parsed");
+        assert!((imu[0] - 100.0).abs() < 0.2);
+        assert!((imu[5] - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_stick_deadzone_remapping() {
+        use crate::views::stick::apply_stick_deadzone;
+        // Inside inner deadzone (16/128 = 0.125) -> snapped to (0, 0)
+        let (x, y) = apply_stick_deadzone(0.05, 0.05, 16, 128);
+        assert_eq!((x, y), (0.0, 0.0));
+        // Beyond outer range (96/128 = 0.75) -> clamped to unit radius
+        let (x2, y2) = apply_stick_deadzone(0.9, 0.0, 16, 96);
+        assert!((x2 - 1.0).abs() < 0.01);
+        assert!(y2.abs() < 0.01);
     }
 }

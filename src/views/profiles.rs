@@ -1,7 +1,9 @@
 use crate::app::{profiles_dir, UltimateApp};
 use crate::model::*;
+use crate::presets::{library_dir, BUILTIN_PRESETS};
 use crate::protocol::ProfileSlot;
 use crate::views::micro_header;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElement {
@@ -259,6 +261,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                         .child("RESET")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
+                                            this.push_undo_snapshot();
                                             let fresh = ProfileSlot {
                                                 name: format!("Profile {}", idx + 1),
                                                 ..Default::default()
@@ -299,7 +302,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .gap(px(5.0))
                                 .child(
                                     div()
-                                        .id(("profile-export", idx))
+                                        .id(("profile-save-lib", idx))
                                         .flex_1()
                                         .h(px(22.0))
                                         .rounded(px(2.0))
@@ -314,7 +317,30 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                         .font_family(mono_font())
                                         .text_color(accent_blue())
                                         .cursor_pointer()
-                                        .child("EXPORT JSON")
+                                        .child("SAVE TO LIB")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.save_slot_to_library(idx, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id(("profile-export", idx))
+                                        .h(px(22.0))
+                                        .px(px(6.0))
+                                        .rounded(px(2.0))
+                                        .bg(bg_control())
+                                        .border_1()
+                                        .border_color(border_subtle())
+                                        .hover(|s| s.border_color(accent_blue()))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(9.0))
+                                        .font_family(mono_font())
+                                        .text_color(text_secondary())
+                                        .cursor_pointer()
+                                        .child("EXP")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.export_profile_json(idx, cx);
@@ -323,8 +349,8 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .child(
                                     div()
                                         .id(("profile-import", idx))
-                                        .flex_1()
                                         .h(px(22.0))
+                                        .px(px(6.0))
                                         .rounded(px(2.0))
                                         .bg(bg_control())
                                         .border_1()
@@ -337,7 +363,7 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                         .font_family(mono_font())
                                         .text_color(text_secondary())
                                         .cursor_pointer()
-                                        .child("IMPORT JSON")
+                                        .child("IMP")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.import_profile_json(idx, cx);
@@ -345,6 +371,229 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 ),
                         )
                 })),
+        )
+        // Quick Genre Presets + Local Unlimited Profile Library
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(12.0))
+                .w_full()
+                // Built-in Presets panel
+                .child(
+                    div()
+                        .flex_1()
+                        .p(px(12.0))
+                        .rounded(px(4.0))
+                        .bg(bg_card())
+                        .border_1()
+                        .border_color(border_subtle())
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .items_center()
+                                .pb(px(6.0))
+                                .border_b_1()
+                                .border_color(border_subtle())
+                                .child(micro_header("BUILT-IN PRESETS"))
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .font_family(mono_font())
+                                        .text_color(accent_blue())
+                                        .child(format!("TARGET: S{}", cur + 1)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .children(BUILTIN_PRESETS.iter().enumerate().map(|(i, p)| {
+                                    let pid = p.id;
+                                    div()
+                                        .id(("preset-apply", i))
+                                        .px(px(10.0))
+                                        .py(px(6.0))
+                                        .rounded(px(3.0))
+                                        .bg(bg_control())
+                                        .border_1()
+                                        .border_color(border_subtle())
+                                        .hover(|s| s.border_color(accent_blue()))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .flex_row()
+                                        .justify_between()
+                                        .items_center()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let dst = this.config.cur_slot as usize;
+                                            this.apply_builtin_preset(pid, dst, cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(1.0))
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(text_primary())
+                                                        .child(p.label),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.0))
+                                                        .text_color(text_muted())
+                                                        .child(p.summary),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.0))
+                                                .font_family(mono_font())
+                                                .text_color(accent_blue())
+                                                .child("LOAD"),
+                                        )
+                                })),
+                        ),
+                )
+                // Unlimited Local Profile Library panel
+                .child(
+                    div()
+                        .flex_1()
+                        .p(px(12.0))
+                        .rounded(px(4.0))
+                        .bg(bg_card())
+                        .border_1()
+                        .border_color(border_subtle())
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .items_center()
+                                .pb(px(6.0))
+                                .border_b_1()
+                                .border_color(border_subtle())
+                                .child(micro_header("LOCAL PROFILE LIBRARY"))
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .font_family(mono_font())
+                                        .text_color(text_muted())
+                                        .child(format!("{} SAVED", app.library_entries.len())),
+                                ),
+                        )
+                        .when(app.library_entries.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .py(px(16.0))
+                                    .text_xs()
+                                    .font_family(mono_font())
+                                    .text_color(text_muted())
+                                    .child(format!(
+                                        "No saved library profiles yet. Click SAVE TO LIB on any slot (stored in {}).",
+                                        library_dir().display()
+                                    )),
+                            )
+                        })
+                        .when(!app.library_entries.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(5.0))
+                                    .children(app.library_entries.iter().take(6).enumerate().map(
+                                        |(i, entry)| {
+                                            let path_load = entry.path.clone();
+                                            let path_del = entry.path.clone();
+                                            div()
+                                                .px(px(8.0))
+                                                .py(px(5.0))
+                                                .rounded(px(3.0))
+                                                .bg(bg_control())
+                                                .border_1()
+                                                .border_color(border_subtle())
+                                                .flex()
+                                                .flex_row()
+                                                .justify_between()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_family(mono_font())
+                                                        .text_color(text_primary())
+                                                        .child(entry.name.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .gap(px(4.0))
+                                                        .child(
+                                                            div()
+                                                                .id(("lib-load", i))
+                                                                .px(px(7.0))
+                                                                .py(px(2.0))
+                                                                .rounded(px(2.0))
+                                                                .bg(accent_blue_dim())
+                                                                .border_1()
+                                                                .border_color(accent_blue())
+                                                                .cursor_pointer()
+                                                                .text_size(px(9.0))
+                                                                .font_family(mono_font())
+                                                                .text_color(accent_blue())
+                                                                .child(format!("→S{}", cur + 1))
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        let dst = this.config.cur_slot
+                                                                            as usize;
+                                                                        this.load_library_into_slot(
+                                                                            &path_load, dst, cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id(("lib-del", i))
+                                                                .px(px(6.0))
+                                                                .py(px(2.0))
+                                                                .rounded(px(2.0))
+                                                                .bg(bg_card())
+                                                                .border_1()
+                                                                .border_color(border_subtle())
+                                                                .hover(|s| {
+                                                                    s.border_color(accent_red())
+                                                                })
+                                                                .cursor_pointer()
+                                                                .text_size(px(9.0))
+                                                                .font_family(mono_font())
+                                                                .text_color(text_muted())
+                                                                .child("×")
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        this.delete_library_entry(
+                                                                            &path_del, cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                        ),
+                                                )
+                                        },
+                                    )),
+                            )
+                        }),
+                ),
         )
         // Hardware mode & JSON path summary bar
         .child(
@@ -384,7 +633,49 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                     div()
                         .flex()
                         .flex_row()
-                        .gap(px(8.0))
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("backup-all-btn")
+                                .h(px(26.0))
+                                .px(px(9.0))
+                                .rounded(px(2.0))
+                                .bg(bg_control())
+                                .border_1()
+                                .border_color(border_subtle())
+                                .hover(|s| s.border_color(accent_blue()))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .text_size(px(10.0))
+                                .font_family(mono_font())
+                                .text_color(text_primary())
+                                .child("BACKUP ALL")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.backup_all_slots(cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("restore-all-btn")
+                                .h(px(26.0))
+                                .px(px(9.0))
+                                .rounded(px(2.0))
+                                .bg(bg_control())
+                                .border_1()
+                                .border_color(border_subtle())
+                                .hover(|s| s.border_color(accent_amber()))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .text_size(px(10.0))
+                                .font_family(mono_font())
+                                .text_color(text_secondary())
+                                .child("RESTORE ALL")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.restore_all_slots(cx);
+                                })),
+                        )
                         .child(
                             div()
                                 .id("edit-mapping-jump")
@@ -397,10 +688,10 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .cursor_pointer()
                                 .flex()
                                 .items_center()
-                                .text_size(px(11.0))
+                                .text_size(px(10.0))
                                 .font_family(mono_font())
                                 .text_color(accent_blue())
-                                .child("OPEN MAPPING")
+                                .child("MAPPING")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.active_tab = AppTab::Mapping;
                                     cx.notify();
@@ -422,11 +713,11 @@ pub fn render(app: &UltimateApp, cx: &mut Context<UltimateApp>) -> impl IntoElem
                                 .cursor_pointer()
                                 .flex()
                                 .items_center()
-                                .text_size(px(11.0))
+                                .text_size(px(10.0))
                                 .font_family(mono_font())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if app.dirty { bg_main() } else { text_secondary() })
-                                .child("SYNC ALL SLOTS")
+                                .child("SYNC ALL")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.sync_to_controller(cx);
                                 })),
