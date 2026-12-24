@@ -43,6 +43,13 @@ pub const BUILTIN_PRESETS: &[BuiltInPreset] = &[
     },
 ];
 
+pub fn find_builtin_preset(id: &str) -> Option<&'static BuiltInPreset> {
+    let needle = id.trim();
+    BUILTIN_PRESETS
+        .iter()
+        .find(|p| p.id.eq_ignore_ascii_case(needle))
+}
+
 pub fn build_preset(id: &str) -> ProfileSlot {
     let mut slot = ProfileSlot::default();
     let mut maps = default_mappings();
@@ -339,6 +346,13 @@ mod tests {
         let race = build_preset("racing");
         assert!(race.has_feature(FEAT_TRIGGER_RUMBLE));
         assert_eq!(race.mappings[18], 0x0000_0800); // P1 -> RB
+    }
+
+    #[test]
+    fn find_builtin_preset_matches_case_insensitively() {
+        assert_eq!(find_builtin_preset("fps").map(|p| p.id), Some("fps"));
+        assert_eq!(find_builtin_preset("  RACING ").map(|p| p.id), Some("racing"));
+        assert!(find_builtin_preset("unknown").is_none());
     }
 
     #[test]

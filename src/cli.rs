@@ -4,7 +4,10 @@
 //! When run with no arguments, the native GPUI desktop interface launches as usual.
 
 use crate::device::{discover_devices, ControllerConnection};
-use crate::presets::{library_dir, load_slot_from_library, sanitize_filename};
+use crate::presets::{
+    build_preset, find_builtin_preset, library_dir, load_slot_from_library, sanitize_filename,
+    BUILTIN_PRESETS,
+};
 use crate::protocol::{ConfigRecord, LedTheme, ProfileSlot};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -22,6 +25,8 @@ pub enum CliCommand {
     Battery { json: bool },
     SetSlot(usize),
     SetRgb(LedTheme),
+    ListPresets,
+    ApplyPreset { slot: usize, preset_id: String },
     ExportSlot { slot: usize, path: PathBuf },
     ImportSlot { slot: usize, path: PathBuf },
     Backup(PathBuf),
@@ -162,6 +167,26 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
                 .ok_or_else(|| "Missing theme after --rgb (fire|tracing|custom|off)".to_string())?;
             Ok(Some(CliCommand::SetRgb(parse_rgb_theme(val)?)))
         }
+        "--list-presets" | "list-presets" => Ok(Some(CliCommand::ListPresets)),
+        "--preset" | "preset" => {
+            let slot_str = args
+                .get(1)
+                .ok_or_else(|| "Usage: --preset <1|2|3> <fps|racing|fighting|nintendo>".to_string())?;
+            let id_str = args
+                .get(2)
+                .ok_or_else(|| "Usage: --preset <1|2|3> <fps|racing|fighting|nintendo>".to_string())?;
+            let preset = find_builtin_preset(id_str).ok_or_else(|| {
+                let valid: Vec<&str> = BUILTIN_PRESETS.iter().map(|p| p.id).collect();
+                format!(
+                    "Unknown preset '{id_str}'. Expected one of: {}",
+                    valid.join(", ")
+                )
+            })?;
+            Ok(Some(CliCommand::ApplyPreset {
+                slot: parse_slot_arg(slot_str)?,
+                preset_id: preset.id.to_string(),
+            }))
+        }
         "--export" | "export" => {
             let slot_str = args
                 .get(1)
@@ -265,6 +290,8 @@ USAGE:
     ultimate2-gpui --battery [--json]        Show battery level (Waybar/Polybar compatible JSON)
     ultimate2-gpui --slot <1|2|3>            Switch active onboard profile slot
     ultimate2-gpui --rgb <theme>             Set LED theme (fire | tracing | custom | off)
+    ultimate2-gpui --list-presets            List built-in genre presets
+    ultimate2-gpui --preset <1|2|3> <id>     Apply a built-in preset to a slot and sync
     ultimate2-gpui --export <1|2|3> <file>   Export a single profile slot to JSON
     ultimate2-gpui --import <1|2|3> <file>   Import a JSON profile into a slot and sync
     ultimate2-gpui --backup <file>           Backup full controller config (all 3 slots) to JSON
@@ -583,6 +610,8 @@ pub fn run(cmd: CliCommand) -> i32 {
         CliCommand::Battery { json } => run_battery(json),
         CliCommand::SetSlot(slot) => run_set_slot(slot),
         CliCommand::SetRgb(theme) => run_set_rgb(theme),
+        CliCommand::ListPresets => run_list_presets(),
+        CliCommand::ApplyPreset { slot, preset_id } => run_apply_preset(slot, &preset_id),
         CliCommand::ExportSlot { slot, path } => run_export_slot(slot, &path),
         CliCommand::ImportSlot { slot, path } => run_import_slot(slot, &path),
         CliCommand::Backup(path) => run_backup(&path),
@@ -765,6 +794,41 @@ fn run_set_rgb(theme: LedTheme) -> i32 {
             1
         }
     }
+}
+
+fn run_list_presets() -> i32 {
+    for preset in BUILTIN_PRESETS {
+        println!("{:<10} {} — {}", preset.id, preset.label, preset.summary);
+    }
+    0
+}
+
+fn run_apply_preset(slot: usize, preset_id: &str) -> i32 {
+    let Some(preset) = find_builtin_preset(preset_id) else {
+        eprintln!("Unknown preset '{preset_id}'.");
+        return 1;
+    };
+    let Some(mut conn) = ControllerConnection::auto_connect() else {
+        eprintln!("No 8BitDo Ultimate 2 controller connected.");
+        return 1;
+    };
+    if !conn.info.can_write_config {
+        eprintln!("Connected controller is read-only ({}).", conn.info.model_name);
+        return 1;
+    }
+    let raw = conn.read_config();
+    let mut cfg = raw
+        .as_deref()
+        .and_then(ConfigRecord::decode)
+        .unwrap_or_default();
+    cfg.slots[slot.min(2)] = build_preset(preset.id);
+    let encoded = cfg.encode_with_size(raw.as_deref(), conn.cfg_size);
+    if let Err(e) = conn.write_config(&encoded) {
+        eprintln!("Failed to write preset to controller: {e}");
+        return 1;
+    }
+    println!("Applied preset '{}' ({}) to S{} and synced to controller", preset.id, preset.label, slot + 1);
+    0
 }
 
 fn run_export_slot(slot: usize, path: &Path) -> i32 {
@@ -1221,6 +1285,23 @@ mod tests {
         assert_eq!(parsed.default_slot, 1);
 
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn parse_presets_cli_args() {
+        assert_eq!(
+            parse_args(&s(&["--list-presets"])).unwrap(),
+            Some(CliCommand::ListPresets)
+        );
+        assert_eq!(
+            parse_args(&s(&["--preset", "2", "FPS"])).unwrap(),
+            Some(CliCommand::ApplyPreset {
+                slot: 1,
+                preset_id: "fps".to_string(),
+            })
+        );
+        assert!(parse_args(&s(&["--preset", "1", "nonexistent"])).is_err());
+        assert!(parse_args(&s(&["--preset", "4", "fps"])).is_err());
     }
 
     #[test]
