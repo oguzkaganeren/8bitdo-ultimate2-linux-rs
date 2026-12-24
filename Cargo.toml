@@ -3,6 +3,7 @@ name = "ultimate2-gpui"
 version = "0.2.0"
 edition = "2021"
 description = "8BitDo Ultimate 2 Linux configurator built with Rust and GPUI Kit"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 gpui-kit = "1.1.0"
