@@ -28,6 +28,7 @@ pub enum CliCommand {
     Restore(PathBuf),
     Watch { rules_path: Option<PathBuf>, interval_secs: u64 },
     InitRules { force: bool },
+    CheckRules(Option<PathBuf>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,6 +208,19 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
             }
             Ok(Some(CliCommand::InitRules { force }))
         }
+        "--check-rules" | "check-rules" => {
+            let mut rules_path = None;
+            for arg in &args[1..] {
+                if arg.starts_with('-') {
+                    return Err(format!("Unknown --check-rules option '{arg}'"));
+                }
+                if rules_path.is_some() {
+                    return Err(format!("Unexpected extra argument '{arg}' for --check-rules"));
+                }
+                rules_path = Some(PathBuf::from(arg));
+            }
+            Ok(Some(CliCommand::CheckRules(rules_path)))
+        }
         "--watch" | "watch" => {
             let mut rules_path = None;
             let mut interval_secs = 2u64;
@@ -256,6 +270,7 @@ USAGE:
     ultimate2-gpui --backup <file>           Backup full controller config (all 3 slots) to JSON
     ultimate2-gpui --restore <file>          Restore full controller config from JSON
     ultimate2-gpui --init-rules [--force]    Create example auto-profile rules.json
+    ultimate2-gpui --check-rules [file]      Validate auto-profile rules.json
     ultimate2-gpui --watch [rules.json] [--interval <sec>]
                                              Auto-switch profile slot based on running games",
         env!("CARGO_PKG_VERSION")
@@ -433,6 +448,96 @@ fn load_watch_config(path: &Path) -> Result<WatchConfig, String> {
         .map_err(|e| format!("Invalid JSON in '{}': {e}", path.display()))
 }
 
+pub fn validate_watch_config(cfg: &WatchConfig) -> Vec<String> {
+    validate_watch_config_in_dir(cfg, &library_dir())
+}
+
+fn validate_watch_config_in_dir(cfg: &WatchConfig, lib_dir: &Path) -> Vec<String> {
+    let mut issues = Vec::new();
+    if !(1..=3).contains(&cfg.default_slot) {
+        issues.push(format!(
+            "default_slot is {} (expected 1, 2, or 3)",
+            cfg.default_slot
+        ));
+    }
+    if let Some(ref rgb) = cfg.default_rgb {
+        if let Err(e) = parse_rgb_theme(rgb) {
+            issues.push(format!("default_rgb: {e}"));
+        }
+    }
+    if cfg.battery_reactive_rgb && !(5..=50).contains(&cfg.low_battery_threshold) {
+        issues.push(format!(
+            "low_battery_threshold is {}% (will be clamped to 5..=50%)",
+            cfg.low_battery_threshold
+        ));
+    }
+    for (idx, rule) in cfg.rules.iter().enumerate() {
+        let num = idx + 1;
+        let proc_name = rule.process.trim();
+        if proc_name.is_empty() {
+            issues.push(format!("Rule #{num}: empty process matcher"));
+        }
+        if !(1..=3).contains(&rule.slot) {
+            issues.push(format!(
+                "Rule #{num} ('{proc_name}'): invalid slot {} (expected 1, 2, or 3)",
+                rule.slot
+            ));
+        }
+        if let Some(ref rgb) = rule.rgb {
+            if let Err(e) = parse_rgb_theme(rgb) {
+                issues.push(format!("Rule #{num} ('{proc_name}'): {e}"));
+            }
+        }
+        if let Some(ref lib) = rule.library_profile {
+            let lib_trimmed = lib.trim();
+            if lib_trimmed.is_empty() {
+                issues.push(format!(
+                    "Rule #{num} ('{proc_name}'): empty library_profile name"
+                ));
+            } else {
+                let lib_path = lib_dir.join(format!("{}.json", sanitize_filename(lib_trimmed)));
+                if !lib_path.exists() {
+                    issues.push(format!(
+                        "Rule #{num} ('{proc_name}'): library profile '{lib_trimmed}' not found at {}",
+                        lib_path.display()
+                    ));
+                }
+            }
+        }
+    }
+    issues
+}
+
+fn run_check_rules(rules_path: Option<PathBuf>) -> i32 {
+    let path = rules_path.unwrap_or_else(default_rules_path);
+    let cfg = match load_watch_config(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let issues = validate_watch_config(&cfg);
+    if issues.is_empty() {
+        println!(
+            "Rules file {} is valid ({} rule(s)).",
+            path.display(),
+            cfg.rules.len()
+        );
+        0
+    } else {
+        eprintln!(
+            "Found {} issue(s) in {}:",
+            issues.len(),
+            path.display()
+        );
+        for issue in issues {
+            eprintln!("  - {issue}");
+        }
+        1
+    }
+}
+
 fn init_rules_at(path: &Path, force: bool) -> Result<(), String> {
     if path.exists() && !force {
         return Err(format!(
@@ -473,6 +578,7 @@ pub fn run(cmd: CliCommand) -> i32 {
                 }
             }
         }
+        CliCommand::CheckRules(rules_path) => run_check_rules(rules_path),
         CliCommand::Status { json } => run_status(json),
         CliCommand::Battery { json } => run_battery(json),
         CliCommand::SetSlot(slot) => run_set_slot(slot),
@@ -823,6 +929,9 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
         }
     };
     let mut last_mtime = file_mtime(&path);
+    for issue in validate_watch_config(&cfg) {
+        eprintln!("[watch] Warning: {issue}");
+    }
     println!(
         "Watching {} rule(s) from {} every {}s (Ctrl+C to stop)...",
         cfg.rules.len(),
@@ -843,6 +952,9 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
                         new_cfg.rules.len(),
                         path.display()
                     );
+                    for issue in validate_watch_config(&new_cfg) {
+                        eprintln!("[watch] Warning: {issue}");
+                    }
                     cfg = new_cfg;
                     last_applied = None;
                 }
@@ -894,15 +1006,30 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
                 // If rule specifies a local library profile, flash it into target_slot first.
                 if let Some(ref lib_name) = target_lib {
                     let lib_path = library_dir().join(format!("{}.json", sanitize_filename(lib_name)));
-                    if let Ok(profile) = load_slot_from_library(&lib_path) {
-                        if let Some(raw) = c.read_config() {
-                            if let Some(mut rec) = ConfigRecord::decode(&raw) {
-                                rec.slots[target_slot] = profile;
-                                rec.cur_slot = target_slot as u16;
-                                let encoded = rec.encode_with_size(Some(&raw), c.cfg_size);
-                                let _ = c.write_config(&encoded);
-                                let _ = c.save_all_macros(&rec);
+                    match load_slot_from_library(&lib_path) {
+                        Ok(profile) => {
+                            if let Some(raw) = c.read_config() {
+                                if let Some(mut rec) = ConfigRecord::decode(&raw) {
+                                    rec.slots[target_slot] = profile;
+                                    rec.cur_slot = target_slot as u16;
+                                    let encoded = rec.encode_with_size(Some(&raw), c.cfg_size);
+                                    if let Err(e) = c.write_config(&encoded) {
+                                        eprintln!(
+                                            "[watch] Failed to flash library profile '{lib_name}': {e}"
+                                        );
+                                    } else if let Err(e) = c.save_all_macros(&rec) {
+                                        eprintln!(
+                                            "[watch] Failed to flash macros for '{lib_name}': {e}"
+                                        );
+                                    }
+                                }
                             }
+                        }
+                        Err(e) => {
+                            eprintln!(
+                                "[watch] Failed to load library profile '{lib_name}' from {}: {e}",
+                                lib_path.display()
+                            );
                         }
                     }
                 }
@@ -1094,6 +1221,65 @@ mod tests {
         assert_eq!(parsed.default_slot, 1);
 
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn parse_check_rules_args() {
+        assert_eq!(
+            parse_args(&s(&["--check-rules"])).unwrap(),
+            Some(CliCommand::CheckRules(None))
+        );
+        assert_eq!(
+            parse_args(&s(&["--check-rules", "/tmp/custom.json"])).unwrap(),
+            Some(CliCommand::CheckRules(Some(PathBuf::from("/tmp/custom.json"))))
+        );
+        assert!(parse_args(&s(&["--check-rules", "--bad"])).is_err());
+        assert!(parse_args(&s(&["--check-rules", "a.json", "b.json"])).is_err());
+    }
+
+    #[test]
+    fn validate_watch_config_reports_invalid_fields_and_missing_library() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ultimate2-lib-validate-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&tmp_dir);
+        fs::write(tmp_dir.join("fighting.json"), "{}").unwrap();
+
+        let valid = WatchConfig::default();
+        assert!(validate_watch_config_in_dir(&valid, &tmp_dir).is_empty());
+
+        let invalid = WatchConfig {
+            default_slot: 0,
+            default_rgb: Some("neon".to_string()),
+            battery_reactive_rgb: true,
+            low_battery_threshold: 80,
+            rules: vec![
+                WatchRule {
+                    process: "   ".to_string(),
+                    slot: 4,
+                    rgb: Some("rainbow".to_string()),
+                    library_profile: Some("Missing Profile".to_string()),
+                },
+                WatchRule {
+                    process: "sf6".to_string(),
+                    slot: 2,
+                    rgb: Some("fire".to_string()),
+                    library_profile: Some("Fighting".to_string()),
+                },
+            ],
+        };
+        let issues = validate_watch_config_in_dir(&invalid, &tmp_dir);
+        assert_eq!(issues.len(), 7);
+        assert!(issues.iter().any(|i| i.contains("default_slot")));
+        assert!(issues.iter().any(|i| i.contains("default_rgb")));
+        assert!(issues.iter().any(|i| i.contains("low_battery_threshold")));
+        assert!(issues.iter().any(|i| i.contains("empty process matcher")));
+        assert!(issues.iter().any(|i| i.contains("invalid slot 4")));
+        assert!(issues.iter().any(|i| i.contains("Unknown RGB theme 'rainbow'")));
+        assert!(issues.iter().any(|i| i.contains("Missing Profile")));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]
