@@ -292,7 +292,10 @@ pub fn match_watch_rule<'a>(cfg: &'a WatchConfig, processes: &[String]) -> Optio
         if needle.is_empty() {
             continue;
         }
-        if processes.iter().any(|p| p.contains(&needle)) {
+        if processes
+            .iter()
+            .any(|p| p.to_ascii_lowercase().contains(&needle))
+        {
             return Some(rule);
         }
     }
@@ -354,6 +357,12 @@ pub fn systemd_watch_service_active() -> bool {
         .unwrap_or(false)
 }
 
+fn format_systemd_exec_start(exe: &Path) -> String {
+    let raw = exe.to_string_lossy();
+    let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\" --watch")
+}
+
 pub fn set_systemd_watch_service(enable: bool) -> Result<String, String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -365,18 +374,18 @@ pub fn set_systemd_watch_service(enable: bool) -> Result<String, String> {
         fs::create_dir_all(&unit_dir).map_err(|e| format!("mkdir failed: {e}"))?;
         let exe = std::env::current_exe()
             .unwrap_or_else(|_| PathBuf::from("/usr/bin/ultimate2-gpui"));
+        let exec_start = format_systemd_exec_start(&exe);
         let unit = format!(
             "[Unit]\n\
              Description=8BitDo Ultimate 2 Auto-Profile Watcher\n\
              After=graphical-session.target\n\n\
              [Service]\n\
              Type=simple\n\
-             ExecStart={} --watch\n\
+             ExecStart={exec_start}\n\
              Restart=on-failure\n\
              RestartSec=3\n\n\
              [Install]\n\
-             WantedBy=default.target\n",
-            exe.display()
+             WantedBy=default.target\n"
         );
         fs::write(&unit_path, unit).map_err(|e| format!("Write unit failed: {e}"))?;
         let _ = Command::new("systemctl")
@@ -953,13 +962,22 @@ mod tests {
     #[test]
     fn watch_rule_matching_case_insensitive() {
         let cfg = WatchConfig::default();
-        let procs = vec!["steam".to_string(), "/games/eldenring.exe".to_string()];
-        let m = match_watch_rule(&cfg, &procs).expect("should match eldenring");
+        let procs = vec!["Steam".to_string(), "/Games/EldenRing.EXE".to_string()];
+        let m = match_watch_rule(&cfg, &procs).expect("should match eldenring case-insensitively");
         assert_eq!(m.slot, 1);
         assert_eq!(m.rgb.as_deref(), Some("fire"));
 
         let none = match_watch_rule(&cfg, &["bash".to_string(), "firefox".to_string()]);
         assert!(none.is_none());
+    }
+
+    #[test]
+    fn systemd_exec_start_quotes_paths_with_spaces() {
+        let p = PathBuf::from("/home/user/My Apps/ultimate2-gpui");
+        assert_eq!(
+            format_systemd_exec_start(&p),
+            "\"/home/user/My Apps/ultimate2-gpui\" --watch"
+        );
     }
 
     #[test]
