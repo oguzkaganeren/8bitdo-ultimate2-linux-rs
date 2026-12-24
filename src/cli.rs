@@ -12,7 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCommand {
@@ -782,15 +782,34 @@ fn run_restore(path: &Path) -> i32 {
     0
 }
 
+fn file_mtime(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok().and_then(|m| m.modified().ok())
+}
+
+/// Checks whether `path` has a newer modification time than `last_mtime` and reloads it if so.
+/// Returns `None` if unchanged, `Some(Ok(cfg))` on reload, or `Some(Err(msg))` if reload failed.
+fn reload_watch_config_if_changed(
+    path: &Path,
+    last_mtime: &mut Option<SystemTime>,
+) -> Option<Result<WatchConfig, String>> {
+    let mtime = file_mtime(path)?;
+    if *last_mtime == Some(mtime) {
+        return None;
+    }
+    *last_mtime = Some(mtime);
+    Some(load_watch_config(path))
+}
+
 fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
     let path = rules_path.unwrap_or_else(default_rules_path);
-    let cfg = match load_watch_config(&path) {
+    let mut cfg = match load_watch_config(&path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("{e}");
             return 1;
         }
     };
+    let mut last_mtime = file_mtime(&path);
     println!(
         "Watching {} rule(s) from {} every {}s (Ctrl+C to stop)...",
         cfg.rules.len(),
@@ -803,6 +822,22 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
     let mut low_bat_rgb_active = false;
 
     loop {
+        if let Some(res) = reload_watch_config_if_changed(&path, &mut last_mtime) {
+            match res {
+                Ok(new_cfg) => {
+                    println!(
+                        "[watch] Reloaded {} rule(s) from {}",
+                        new_cfg.rules.len(),
+                        path.display()
+                    );
+                    cfg = new_cfg;
+                    last_applied = None;
+                }
+                Err(e) => {
+                    eprintln!("[watch] Keeping previous rules after reload error: {e}");
+                }
+            }
+        }
         if let Some(ref mut c) = conn {
             if !c.check_device_present() {
                 eprintln!("[watch] Controller disconnected; waiting for reconnect...");
@@ -978,6 +1013,41 @@ mod tests {
             format_systemd_exec_start(&p),
             "\"/home/user/My Apps/ultimate2-gpui\" --watch"
         );
+    }
+
+    #[test]
+    fn watch_config_hot_reloads_when_mtime_changes() {
+        let tmp = std::env::temp_dir().join(format!(
+            "ultimate2-watch-reload-{}.json",
+            std::process::id()
+        ));
+        let initial = WatchConfig::default();
+        fs::write(&tmp, serde_json::to_string(&initial).unwrap()).unwrap();
+
+        let mut last_mtime = file_mtime(&tmp);
+        assert!(reload_watch_config_if_changed(&tmp, &mut last_mtime).is_none());
+
+        // Simulate an older recorded mtime so reload triggers without sleeping.
+        last_mtime = Some(SystemTime::UNIX_EPOCH);
+        let updated = WatchConfig {
+            default_slot: 3,
+            ..Default::default()
+        };
+        fs::write(&tmp, serde_json::to_string(&updated).unwrap()).unwrap();
+
+        let reloaded = reload_watch_config_if_changed(&tmp, &mut last_mtime)
+            .expect("should reload on mtime change")
+            .expect("valid JSON should parse");
+        assert_eq!(reloaded.default_slot, 3);
+
+        // Invalid JSON returns Err while updating mtime so we don't spam on every tick.
+        last_mtime = Some(SystemTime::UNIX_EPOCH);
+        fs::write(&tmp, "{ invalid json").unwrap();
+        assert!(reload_watch_config_if_changed(&tmp, &mut last_mtime)
+            .expect("should attempt reload")
+            .is_err());
+
+        let _ = fs::remove_file(&tmp);
     }
 
     #[test]
