@@ -27,7 +27,7 @@ pub enum CliCommand {
     Backup(PathBuf),
     Restore(PathBuf),
     Watch { rules_path: Option<PathBuf>, interval_secs: u64 },
-    InitRules,
+    InitRules { force: bool },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,7 +197,16 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
                 .ok_or_else(|| "Usage: --restore <backup.json>".to_string())?;
             Ok(Some(CliCommand::Restore(PathBuf::from(path))))
         }
-        "--init-rules" | "init-rules" => Ok(Some(CliCommand::InitRules)),
+        "--init-rules" | "init-rules" => {
+            let mut force = false;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--force" | "-f" => force = true,
+                    other => return Err(format!("Unknown --init-rules option '{other}'")),
+                }
+            }
+            Ok(Some(CliCommand::InitRules { force }))
+        }
         "--watch" | "watch" => {
             let mut rules_path = None;
             let mut interval_secs = 2u64;
@@ -246,7 +255,7 @@ USAGE:
     ultimate2-gpui --import <1|2|3> <file>   Import a JSON profile into a slot and sync
     ultimate2-gpui --backup <file>           Backup full controller config (all 3 slots) to JSON
     ultimate2-gpui --restore <file>          Restore full controller config from JSON
-    ultimate2-gpui --init-rules              Create example auto-profile rules.json
+    ultimate2-gpui --init-rules [--force]    Create example auto-profile rules.json
     ultimate2-gpui --watch [rules.json] [--interval <sec>]
                                              Auto-switch profile slot based on running games",
         env!("CARGO_PKG_VERSION")
@@ -424,6 +433,23 @@ fn load_watch_config(path: &Path) -> Result<WatchConfig, String> {
         .map_err(|e| format!("Invalid JSON in '{}': {e}", path.display()))
 }
 
+fn init_rules_at(path: &Path, force: bool) -> Result<(), String> {
+    if path.exists() && !force {
+        return Err(format!(
+            "Rules file already exists at {}. Pass --force to overwrite.",
+            path.display()
+        ));
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Error creating directory {}: {e}", parent.display()))?;
+    }
+    let sample = WatchConfig::default();
+    let json = serde_json::to_string_pretty(&sample)
+        .map_err(|e| format!("Failed to serialize rules: {e}"))?;
+    fs::write(path, json).map_err(|e| format!("Failed to write {}: {e}", path.display()))
+}
+
 pub fn run(cmd: CliCommand) -> i32 {
     match cmd {
         CliCommand::Help => {
@@ -434,28 +460,15 @@ pub fn run(cmd: CliCommand) -> i32 {
             println!("ultimate2-gpui {}", env!("CARGO_PKG_VERSION"));
             0
         }
-        CliCommand::InitRules => {
+        CliCommand::InitRules { force } => {
             let path = default_rules_path();
-            if let Some(parent) = path.parent() {
-                if let Err(e) = fs::create_dir_all(parent) {
-                    eprintln!("Error creating directory {}: {e}", parent.display());
-                    return 1;
+            match init_rules_at(&path, force) {
+                Ok(()) => {
+                    println!("Created example auto-profile rules at {}", path.display());
+                    0
                 }
-            }
-            let sample = WatchConfig::default();
-            match serde_json::to_string_pretty(&sample) {
-                Ok(json) => match fs::write(&path, json) {
-                    Ok(()) => {
-                        println!("Created example auto-profile rules at {}", path.display());
-                        0
-                    }
-                    Err(e) => {
-                        eprintln!("Failed to write {}: {e}", path.display());
-                        1
-                    }
-                },
                 Err(e) => {
-                    eprintln!("Failed to serialize rules: {e}");
+                    eprintln!("{e}");
                     1
                 }
             }
@@ -1046,6 +1059,39 @@ mod tests {
         assert!(reload_watch_config_if_changed(&tmp, &mut last_mtime)
             .expect("should attempt reload")
             .is_err());
+
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn init_rules_protects_existing_file_without_force() {
+        assert_eq!(
+            parse_args(&s(&["--init-rules"])).unwrap(),
+            Some(CliCommand::InitRules { force: false })
+        );
+        assert_eq!(
+            parse_args(&s(&["--init-rules", "--force"])).unwrap(),
+            Some(CliCommand::InitRules { force: true })
+        );
+        assert!(parse_args(&s(&["--init-rules", "--bogus"])).is_err());
+
+        let tmp = std::env::temp_dir().join(format!(
+            "ultimate2-init-rules-{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&tmp);
+
+        init_rules_at(&tmp, false).expect("first init should succeed");
+        fs::write(&tmp, "{\"custom\":true}").unwrap();
+
+        let err = init_rules_at(&tmp, false).expect_err("should refuse overwrite without --force");
+        assert!(err.contains("--force"));
+        assert_eq!(fs::read_to_string(&tmp).unwrap(), "{\"custom\":true}");
+
+        init_rules_at(&tmp, true).expect("--force should overwrite existing file");
+        let parsed: WatchConfig =
+            serde_json::from_str(&fs::read_to_string(&tmp).unwrap()).unwrap();
+        assert_eq!(parsed.default_slot, 1);
 
         let _ = fs::remove_file(&tmp);
     }
