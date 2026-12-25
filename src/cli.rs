@@ -498,11 +498,19 @@ fn validate_watch_config_in_dir(cfg: &WatchConfig, lib_dir: &Path) -> Vec<String
             cfg.low_battery_threshold
         ));
     }
+    let mut seen_processes: BTreeSet<String> = BTreeSet::new();
     for (idx, rule) in cfg.rules.iter().enumerate() {
         let num = idx + 1;
         let proc_name = rule.process.trim();
         if proc_name.is_empty() {
             issues.push(format!("Rule #{num}: empty process matcher"));
+        } else {
+            let normalized = proc_name.to_ascii_lowercase();
+            if !seen_processes.insert(normalized) {
+                issues.push(format!(
+                    "Rule #{num} ('{proc_name}'): duplicate process matcher (shadowed by an earlier rule)"
+                ));
+            }
         }
         if !(1..=3).contains(&rule.slot) {
             issues.push(format!(
@@ -527,6 +535,10 @@ fn validate_watch_config_in_dir(cfg: &WatchConfig, lib_dir: &Path) -> Vec<String
                     issues.push(format!(
                         "Rule #{num} ('{proc_name}'): library profile '{lib_trimmed}' not found at {}",
                         lib_path.display()
+                    ));
+                } else if let Err(e) = load_slot_from_library(&lib_path) {
+                    issues.push(format!(
+                        "Rule #{num} ('{proc_name}'): library profile '{lib_trimmed}' is invalid ({e})"
                     ));
                 }
             }
@@ -1325,7 +1337,9 @@ mod tests {
             std::process::id()
         ));
         let _ = fs::create_dir_all(&tmp_dir);
-        fs::write(tmp_dir.join("fighting.json"), "{}").unwrap();
+        let valid_slot_json = ProfileSlot::default().to_json_pretty().unwrap();
+        fs::write(tmp_dir.join("fighting.json"), valid_slot_json).unwrap();
+        fs::write(tmp_dir.join("corrupt.json"), "{ not valid json").unwrap();
 
         let valid = WatchConfig::default();
         assert!(validate_watch_config_in_dir(&valid, &tmp_dir).is_empty());
@@ -1348,10 +1362,16 @@ mod tests {
                     rgb: Some("fire".to_string()),
                     library_profile: Some("Fighting".to_string()),
                 },
+                WatchRule {
+                    process: "SF6".to_string(),
+                    slot: 3,
+                    rgb: None,
+                    library_profile: Some("Corrupt".to_string()),
+                },
             ],
         };
         let issues = validate_watch_config_in_dir(&invalid, &tmp_dir);
-        assert_eq!(issues.len(), 7);
+        assert_eq!(issues.len(), 9);
         assert!(issues.iter().any(|i| i.contains("default_slot")));
         assert!(issues.iter().any(|i| i.contains("default_rgb")));
         assert!(issues.iter().any(|i| i.contains("low_battery_threshold")));
@@ -1359,6 +1379,8 @@ mod tests {
         assert!(issues.iter().any(|i| i.contains("invalid slot 4")));
         assert!(issues.iter().any(|i| i.contains("Unknown RGB theme 'rainbow'")));
         assert!(issues.iter().any(|i| i.contains("Missing Profile")));
+        assert!(issues.iter().any(|i| i.contains("duplicate process matcher")));
+        assert!(issues.iter().any(|i| i.contains("library profile 'Corrupt' is invalid")));
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
