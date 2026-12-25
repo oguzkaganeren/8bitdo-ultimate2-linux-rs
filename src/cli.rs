@@ -5,8 +5,8 @@
 
 use crate::device::{discover_devices, ControllerConnection};
 use crate::presets::{
-    build_preset, find_builtin_preset, library_dir, load_slot_from_library, sanitize_filename,
-    BUILTIN_PRESETS,
+    build_preset, find_builtin_preset, library_dir, list_library_profiles, load_slot_from_library,
+    sanitize_filename, BUILTIN_PRESETS,
 };
 use crate::protocol::{ConfigRecord, LedTheme, ProfileSlot};
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,8 @@ pub enum CliCommand {
     SetRgb(LedTheme),
     ListPresets,
     ApplyPreset { slot: usize, preset_id: String },
+    ListLibrary { json: bool },
+    ApplyLibrary { slot: usize, name: String },
     ExportSlot { slot: usize, path: PathBuf },
     ImportSlot { slot: usize, path: PathBuf },
     Backup(PathBuf),
@@ -187,6 +189,32 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
                 preset_id: preset.id.to_string(),
             }))
         }
+        "--list-library" | "list-library" => {
+            let mut json = false;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--json" => json = true,
+                    other => return Err(format!("Unknown --list-library option '{other}'")),
+                }
+            }
+            Ok(Some(CliCommand::ListLibrary { json }))
+        }
+        "--library" | "library" => {
+            let slot_str = args
+                .get(1)
+                .ok_or_else(|| "Usage: --library <1|2|3> <profile-name>".to_string())?;
+            let name = args
+                .get(2)
+                .ok_or_else(|| "Usage: --library <1|2|3> <profile-name>".to_string())?;
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err("Profile name cannot be empty".to_string());
+            }
+            Ok(Some(CliCommand::ApplyLibrary {
+                slot: parse_slot_arg(slot_str)?,
+                name: trimmed.to_string(),
+            }))
+        }
         "--export" | "export" => {
             let slot_str = args
                 .get(1)
@@ -292,6 +320,8 @@ USAGE:
     ultimate2-gpui --rgb <theme>             Set LED theme (fire | tracing | custom | off)
     ultimate2-gpui --list-presets            List built-in genre presets
     ultimate2-gpui --preset <1|2|3> <id>     Apply a built-in preset to a slot and sync
+    ultimate2-gpui --list-library [--json]   List saved local library profiles
+    ultimate2-gpui --library <1|2|3> <name>  Apply a local library profile to a slot and sync
     ultimate2-gpui --export <1|2|3> <file>   Export a single profile slot to JSON
     ultimate2-gpui --import <1|2|3> <file>   Import a JSON profile into a slot and sync
     ultimate2-gpui --backup <file>           Backup full controller config (all 3 slots) to JSON
@@ -624,6 +654,8 @@ pub fn run(cmd: CliCommand) -> i32 {
         CliCommand::SetRgb(theme) => run_set_rgb(theme),
         CliCommand::ListPresets => run_list_presets(),
         CliCommand::ApplyPreset { slot, preset_id } => run_apply_preset(slot, &preset_id),
+        CliCommand::ListLibrary { json } => run_list_library(json),
+        CliCommand::ApplyLibrary { slot, name } => run_apply_library(slot, &name),
         CliCommand::ExportSlot { slot, path } => run_export_slot(slot, &path),
         CliCommand::ImportSlot { slot, path } => run_import_slot(slot, &path),
         CliCommand::Backup(path) => run_backup(&path),
@@ -840,6 +872,130 @@ fn run_apply_preset(slot: usize, preset_id: &str) -> i32 {
         return 1;
     }
     println!("Applied preset '{}' ({}) to S{} and synced to controller", preset.id, preset.label, slot + 1);
+    0
+}
+
+fn resolve_library_profile_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Profile name cannot be empty.".to_string());
+    }
+    let direct = dir.join(format!("{}.json", sanitize_filename(trimmed)));
+    if direct.exists() {
+        return Ok(direct);
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                if stem.eq_ignore_ascii_case(trimmed) {
+                    return Ok(path);
+                }
+            }
+            if let Ok(slot) = load_slot_from_library(&path) {
+                if slot.name.trim().eq_ignore_ascii_case(trimmed) {
+                    return Ok(path);
+                }
+            }
+        }
+    }
+    Err(format!(
+        "Library profile '{}' not found in {}",
+        trimmed,
+        dir.display()
+    ))
+}
+
+fn run_list_library(as_json: bool) -> i32 {
+    let entries = list_library_profiles();
+    if as_json {
+        let items: Vec<_> = entries
+            .iter()
+            .map(|e| {
+                let id = e
+                    .path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default();
+                serde_json::json!({
+                    "id": id,
+                    "name": e.name,
+                    "path": e.path.display().to_string(),
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".to_string())
+        );
+        return 0;
+    }
+    if entries.is_empty() {
+        println!(
+            "No local library profiles found in {}",
+            library_dir().display()
+        );
+        return 0;
+    }
+    for entry in entries {
+        let stem = entry
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("profile");
+        println!("{:<24} {} ({})", stem, entry.name, entry.path.display());
+    }
+    0
+}
+
+fn run_apply_library(slot: usize, name: &str) -> i32 {
+    let path = match resolve_library_profile_path(&library_dir(), name) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let profile = match load_slot_from_library(&path) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Failed to load library profile {}: {e}", path.display());
+            return 1;
+        }
+    };
+    let Some(mut conn) = ControllerConnection::auto_connect() else {
+        eprintln!("No 8BitDo Ultimate 2 controller connected.");
+        return 1;
+    };
+    if !conn.info.can_write_config {
+        eprintln!("Connected controller is read-only ({}).", conn.info.model_name);
+        return 1;
+    }
+    let raw = conn.read_config();
+    let mut cfg = raw
+        .as_deref()
+        .and_then(ConfigRecord::decode)
+        .unwrap_or_default();
+    let display_name = if profile.name.trim().is_empty() {
+        name.to_string()
+    } else {
+        profile.name.clone()
+    };
+    cfg.slots[slot.min(2)] = profile;
+    let encoded = cfg.encode_with_size(raw.as_deref(), conn.cfg_size);
+    if let Err(e) = conn.write_config(&encoded) {
+        eprintln!("Failed to write library profile to controller: {e}");
+        return 1;
+    }
+    let _ = conn.save_all_macros(&cfg);
+    println!(
+        "Applied library profile '{}' to S{} and synced to controller",
+        display_name,
+        slot + 1
+    );
     0
 }
 
@@ -1381,6 +1537,57 @@ mod tests {
         assert!(issues.iter().any(|i| i.contains("Missing Profile")));
         assert!(issues.iter().any(|i| i.contains("duplicate process matcher")));
         assert!(issues.iter().any(|i| i.contains("library profile 'Corrupt' is invalid")));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn parse_library_cli_args() {
+        assert_eq!(
+            parse_args(&s(&["--list-library"])).unwrap(),
+            Some(CliCommand::ListLibrary { json: false })
+        );
+        assert_eq!(
+            parse_args(&s(&["--list-library", "--json"])).unwrap(),
+            Some(CliCommand::ListLibrary { json: true })
+        );
+        assert!(parse_args(&s(&["--list-library", "--bad"])).is_err());
+
+        assert_eq!(
+            parse_args(&s(&["--library", "3", "Elden Ring"])).unwrap(),
+            Some(CliCommand::ApplyLibrary {
+                slot: 2,
+                name: "Elden Ring".to_string(),
+            })
+        );
+        assert!(parse_args(&s(&["--library", "1", "   "])).is_err());
+        assert!(parse_args(&s(&["--library", "4", "Elden Ring"])).is_err());
+        assert!(parse_args(&s(&["--library", "1"])).is_err());
+    }
+
+    #[test]
+    fn resolve_library_profile_matches_stem_and_display_name() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ultimate2-lib-resolve-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&tmp_dir);
+        let slot = ProfileSlot {
+            name: "My Souls Build".to_string(),
+            ..Default::default()
+        };
+        let file_path = tmp_dir.join("souls-custom.json");
+        fs::write(&file_path, slot.to_json_pretty().unwrap()).unwrap();
+
+        assert_eq!(
+            resolve_library_profile_path(&tmp_dir, "souls-custom").unwrap(),
+            file_path
+        );
+        assert_eq!(
+            resolve_library_profile_path(&tmp_dir, "my souls build").unwrap(),
+            file_path
+        );
+        assert!(resolve_library_profile_path(&tmp_dir, "nonexistent").is_err());
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
