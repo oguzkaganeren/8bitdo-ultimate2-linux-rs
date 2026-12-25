@@ -58,16 +58,21 @@ Inspired by the reverse-engineered hardware protocol from [MiguelSanzBr/8bitdo-u
 The same `ultimate2-gpui` binary works headlessly when CLI flags are passed:
 
 ```bash
-ultimate2-gpui --status [--json]         # Connected controller info & active slot
-ultimate2-gpui --battery [--json]        # Waybar / Polybar compatible JSON battery output
-ultimate2-gpui --slot <1|2|3>            # Switch active onboard profile slot
-ultimate2-gpui --rgb <theme>             # Set LED theme (fire | tracing | custom | off)
-ultimate2-gpui --export <1|2|3> <file>   # Export a single profile slot to JSON
-ultimate2-gpui --import <1|2|3> <file>   # Import a JSON profile into a slot and sync
-ultimate2-gpui --backup <file>           # Backup all 3 slots to JSON
-ultimate2-gpui --restore <file>          # Restore all 3 slots from JSON
-ultimate2-gpui --init-rules              # Create ~/.config/ultimate2-gpui/rules.json
-ultimate2-gpui --watch [--interval 2]    # Auto-switch profiles & RGB based on running games
+ultimate2-gpui --status [--json]          # Connected controller info & active slot
+ultimate2-gpui --battery [--json]         # Waybar / Polybar compatible JSON battery output
+ultimate2-gpui --slot <1|2|3>             # Switch active onboard profile slot
+ultimate2-gpui --rgb <theme>              # Set LED theme (fire | tracing | custom | off)
+ultimate2-gpui --list-presets             # List built-in genre presets
+ultimate2-gpui --preset <1|2|3> <id>      # Apply a built-in preset to a slot and sync
+ultimate2-gpui --list-library [--json]    # List saved local library profiles
+ultimate2-gpui --library <1|2|3> <name>   # Apply a local library profile to a slot and sync
+ultimate2-gpui --export <1|2|3> <file>    # Export a single profile slot to JSON
+ultimate2-gpui --import <1|2|3> <file>    # Import a JSON profile into a slot and sync
+ultimate2-gpui --backup <file>            # Backup all 3 slots to JSON
+ultimate2-gpui --restore <file>           # Restore all 3 slots from JSON
+ultimate2-gpui --init-rules [--force]     # Create ~/.config/ultimate2-gpui/rules.json
+ultimate2-gpui --check-rules [file]       # Validate auto-profile rules.json
+ultimate2-gpui --watch [--interval 2]     # Auto-switch profiles & RGB based on running games
 ```
 
 ### Waybar Battery Module Example
