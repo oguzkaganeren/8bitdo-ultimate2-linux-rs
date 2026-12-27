@@ -560,16 +560,17 @@ fn validate_watch_config_in_dir(cfg: &WatchConfig, lib_dir: &Path) -> Vec<String
                     "Rule #{num} ('{proc_name}'): empty library_profile name"
                 ));
             } else {
-                let lib_path = lib_dir.join(format!("{}.json", sanitize_filename(lib_trimmed)));
-                if !lib_path.exists() {
-                    issues.push(format!(
-                        "Rule #{num} ('{proc_name}'): library profile '{lib_trimmed}' not found at {}",
-                        lib_path.display()
-                    ));
-                } else if let Err(e) = load_slot_from_library(&lib_path) {
-                    issues.push(format!(
-                        "Rule #{num} ('{proc_name}'): library profile '{lib_trimmed}' is invalid ({e})"
-                    ));
+                match resolve_library_profile_path(lib_dir, lib_trimmed) {
+                    Ok(lib_path) => {
+                        if let Err(e) = load_slot_from_library(&lib_path) {
+                            issues.push(format!(
+                                "Rule #{num} ('{proc_name}'): library profile '{lib_trimmed}' is invalid ({e})"
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        issues.push(format!("Rule #{num} ('{proc_name}'): {e}"));
+                    }
                 }
             }
         }
@@ -1237,8 +1238,9 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
             if last_applied != Some(desired.clone()) {
                 // If rule specifies a local library profile, flash it into target_slot first.
                 if let Some(ref lib_name) = target_lib {
-                    let lib_path = library_dir().join(format!("{}.json", sanitize_filename(lib_name)));
-                    match load_slot_from_library(&lib_path) {
+                    match resolve_library_profile_path(&library_dir(), lib_name)
+                        .and_then(|lib_path| load_slot_from_library(&lib_path))
+                    {
                         Ok(profile) => {
                             if let Some(raw) = c.read_config() {
                                 if let Some(mut rec) = ConfigRecord::decode(&raw) {
@@ -1259,8 +1261,7 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
                         }
                         Err(e) => {
                             eprintln!(
-                                "[watch] Failed to load library profile '{lib_name}' from {}: {e}",
-                                lib_path.display()
+                                "[watch] Failed to load library profile '{lib_name}': {e}"
                             );
                         }
                     }
@@ -1495,9 +1496,26 @@ mod tests {
         let _ = fs::create_dir_all(&tmp_dir);
         let valid_slot_json = ProfileSlot::default().to_json_pretty().unwrap();
         fs::write(tmp_dir.join("fighting.json"), valid_slot_json).unwrap();
+        let named_slot = ProfileSlot {
+            name: "My Souls Build".to_string(),
+            ..Default::default()
+        };
+        fs::write(
+            tmp_dir.join("souls-custom.json"),
+            named_slot.to_json_pretty().unwrap(),
+        )
+        .unwrap();
         fs::write(tmp_dir.join("corrupt.json"), "{ not valid json").unwrap();
 
-        let valid = WatchConfig::default();
+        let valid = WatchConfig {
+            rules: vec![WatchRule {
+                process: "eldenring".to_string(),
+                slot: 1,
+                rgb: Some("fire".to_string()),
+                library_profile: Some("My Souls Build".to_string()),
+            }],
+            ..WatchConfig::default()
+        };
         assert!(validate_watch_config_in_dir(&valid, &tmp_dir).is_empty());
 
         let invalid = WatchConfig {
