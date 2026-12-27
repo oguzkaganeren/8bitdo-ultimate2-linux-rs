@@ -143,33 +143,61 @@ fn parse_slot_arg(s: &str) -> Result<usize, String> {
     }
 }
 
+fn parse_json_only_flag(cmd: &str, rest: &[String]) -> Result<bool, String> {
+    let mut json = false;
+    for arg in rest {
+        match arg.as_str() {
+            "--json" => json = true,
+            other => return Err(format!("Unknown {cmd} option '{other}'")),
+        }
+    }
+    Ok(json)
+}
+
+fn ensure_no_extra_args(cmd: &str, rest: &[String]) -> Result<(), String> {
+    if let Some(extra) = rest.first() {
+        return Err(format!("Unexpected extra argument '{extra}' for {cmd}"));
+    }
+    Ok(())
+}
+
 /// Parse CLI arguments (excluding argv[0]). Returns `Ok(None)` when no args are given (launch GUI).
 pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
     if args.is_empty() {
         return Ok(None);
     }
 
-    let has_json = args.iter().any(|a| a == "--json");
     let first = args[0].as_str();
 
     match first {
         "-h" | "--help" | "help" => Ok(Some(CliCommand::Help)),
         "-V" | "--version" | "version" => Ok(Some(CliCommand::Version)),
-        "--status" | "status" => Ok(Some(CliCommand::Status { json: has_json })),
-        "--battery" | "battery" => Ok(Some(CliCommand::Battery { json: has_json })),
+        "--status" | "status" => {
+            let json = parse_json_only_flag("--status", &args[1..])?;
+            Ok(Some(CliCommand::Status { json }))
+        }
+        "--battery" | "battery" => {
+            let json = parse_json_only_flag("--battery", &args[1..])?;
+            Ok(Some(CliCommand::Battery { json }))
+        }
         "--slot" | "slot" => {
             let val = args
                 .get(1)
                 .ok_or_else(|| "Missing slot number after --slot (expected 1, 2, or 3)".to_string())?;
+            ensure_no_extra_args("--slot", &args[2..])?;
             Ok(Some(CliCommand::SetSlot(parse_slot_arg(val)?)))
         }
         "--rgb" | "rgb" => {
             let val = args
                 .get(1)
                 .ok_or_else(|| "Missing theme after --rgb (fire|tracing|custom|off)".to_string())?;
+            ensure_no_extra_args("--rgb", &args[2..])?;
             Ok(Some(CliCommand::SetRgb(parse_rgb_theme(val)?)))
         }
-        "--list-presets" | "list-presets" => Ok(Some(CliCommand::ListPresets)),
+        "--list-presets" | "list-presets" => {
+            ensure_no_extra_args("--list-presets", &args[1..])?;
+            Ok(Some(CliCommand::ListPresets))
+        }
         "--preset" | "preset" => {
             let slot_str = args
                 .get(1)
@@ -177,6 +205,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
             let id_str = args
                 .get(2)
                 .ok_or_else(|| "Usage: --preset <1|2|3> <fps|racing|fighting|nintendo>".to_string())?;
+            ensure_no_extra_args("--preset", &args[3..])?;
             let preset = find_builtin_preset(id_str).ok_or_else(|| {
                 let valid: Vec<&str> = BUILTIN_PRESETS.iter().map(|p| p.id).collect();
                 format!(
@@ -190,13 +219,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
             }))
         }
         "--list-library" | "list-library" => {
-            let mut json = false;
-            for arg in &args[1..] {
-                match arg.as_str() {
-                    "--json" => json = true,
-                    other => return Err(format!("Unknown --list-library option '{other}'")),
-                }
-            }
+            let json = parse_json_only_flag("--list-library", &args[1..])?;
             Ok(Some(CliCommand::ListLibrary { json }))
         }
         "--library" | "library" => {
@@ -206,6 +229,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
             let name = args
                 .get(2)
                 .ok_or_else(|| "Usage: --library <1|2|3> <profile-name>".to_string())?;
+            ensure_no_extra_args("--library", &args[3..])?;
             let trimmed = name.trim();
             if trimmed.is_empty() {
                 return Err("Profile name cannot be empty".to_string());
@@ -222,6 +246,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
             let path = args
                 .get(2)
                 .ok_or_else(|| "Usage: --export <1|2|3> <output.json>".to_string())?;
+            ensure_no_extra_args("--export", &args[3..])?;
             Ok(Some(CliCommand::ExportSlot {
                 slot: parse_slot_arg(slot_str)?,
                 path: PathBuf::from(path),
@@ -234,6 +259,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
             let path = args
                 .get(2)
                 .ok_or_else(|| "Usage: --import <1|2|3> <input.json>".to_string())?;
+            ensure_no_extra_args("--import", &args[3..])?;
             Ok(Some(CliCommand::ImportSlot {
                 slot: parse_slot_arg(slot_str)?,
                 path: PathBuf::from(path),
@@ -243,12 +269,14 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
             let path = args
                 .get(1)
                 .ok_or_else(|| "Usage: --backup <backup.json>".to_string())?;
+            ensure_no_extra_args("--backup", &args[2..])?;
             Ok(Some(CliCommand::Backup(PathBuf::from(path))))
         }
         "--restore" | "restore" => {
             let path = args
                 .get(1)
                 .ok_or_else(|| "Usage: --restore <backup.json>".to_string())?;
+            ensure_no_extra_args("--restore", &args[2..])?;
             Ok(Some(CliCommand::Restore(PathBuf::from(path))))
         }
         "--init-rules" | "init-rules" => {
@@ -291,6 +319,11 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
                         i += 2;
                     }
                     other if !other.starts_with('-') => {
+                        if rules_path.is_some() {
+                            return Err(format!(
+                                "Unexpected extra argument '{other}' for --watch"
+                            ));
+                        }
                         rules_path = Some(PathBuf::from(other));
                         i += 1;
                     }
@@ -1608,6 +1641,21 @@ mod tests {
         assert!(resolve_library_profile_path(&tmp_dir, "nonexistent").is_err());
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn parse_rejects_unexpected_extra_arguments() {
+        assert!(parse_args(&s(&["--status", "--bogus"])).is_err());
+        assert!(parse_args(&s(&["--battery", "extra"])).is_err());
+        assert!(parse_args(&s(&["--slot", "1", "extra"])).is_err());
+        assert!(parse_args(&s(&["--rgb", "fire", "extra"])).is_err());
+        assert!(parse_args(&s(&["--preset", "1", "fps", "extra"])).is_err());
+        assert!(parse_args(&s(&["--library", "1", "Elden", "extra"])).is_err());
+        assert!(parse_args(&s(&["--export", "1", "a.json", "extra"])).is_err());
+        assert!(parse_args(&s(&["--import", "1", "a.json", "extra"])).is_err());
+        assert!(parse_args(&s(&["--backup", "a.json", "extra"])).is_err());
+        assert!(parse_args(&s(&["--restore", "a.json", "extra"])).is_err());
+        assert!(parse_args(&s(&["--watch", "a.json", "b.json"])).is_err());
     }
 
     #[test]
