@@ -25,7 +25,7 @@ pub enum CliCommand {
     Battery { json: bool },
     SetSlot(usize),
     SetRgb(LedTheme),
-    ListPresets,
+    ListPresets { json: bool },
     ApplyPreset { slot: usize, preset_id: String },
     ListLibrary { json: bool },
     ApplyLibrary { slot: usize, name: String },
@@ -195,8 +195,8 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
             Ok(Some(CliCommand::SetRgb(parse_rgb_theme(val)?)))
         }
         "--list-presets" | "list-presets" => {
-            ensure_no_extra_args("--list-presets", &args[1..])?;
-            Ok(Some(CliCommand::ListPresets))
+            let json = parse_json_only_flag("--list-presets", &args[1..])?;
+            Ok(Some(CliCommand::ListPresets { json }))
         }
         "--preset" | "preset" => {
             let slot_str = args
@@ -351,7 +351,7 @@ USAGE:
     ultimate2-gpui --battery [--json]        Show battery level (Waybar/Polybar compatible JSON)
     ultimate2-gpui --slot <1|2|3>            Switch active onboard profile slot
     ultimate2-gpui --rgb <theme>             Set LED theme (fire | tracing | custom | off)
-    ultimate2-gpui --list-presets            List built-in genre presets
+    ultimate2-gpui --list-presets [--json]   List built-in genre presets
     ultimate2-gpui --preset <1|2|3> <id>     Apply a built-in preset to a slot and sync
     ultimate2-gpui --list-library [--json]   List saved local library profiles
     ultimate2-gpui --library <1|2|3> <name>  Apply a local library profile to a slot and sync
@@ -686,7 +686,7 @@ pub fn run(cmd: CliCommand) -> i32 {
         CliCommand::Battery { json } => run_battery(json),
         CliCommand::SetSlot(slot) => run_set_slot(slot),
         CliCommand::SetRgb(theme) => run_set_rgb(theme),
-        CliCommand::ListPresets => run_list_presets(),
+        CliCommand::ListPresets { json } => run_list_presets(json),
         CliCommand::ApplyPreset { slot, preset_id } => run_apply_preset(slot, &preset_id),
         CliCommand::ListLibrary { json } => run_list_library(json),
         CliCommand::ApplyLibrary { slot, name } => run_apply_library(slot, &name),
@@ -874,7 +874,24 @@ fn run_set_rgb(theme: LedTheme) -> i32 {
     }
 }
 
-fn run_list_presets() -> i32 {
+fn run_list_presets(as_json: bool) -> i32 {
+    if as_json {
+        let items: Vec<_> = BUILTIN_PRESETS
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "id": p.id,
+                    "label": p.label,
+                    "summary": p.summary,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".to_string())
+        );
+        return 0;
+    }
     for preset in BUILTIN_PRESETS {
         println!("{:<10} {} — {}", preset.id, preset.label, preset.summary);
     }
@@ -1493,8 +1510,13 @@ mod tests {
     fn parse_presets_cli_args() {
         assert_eq!(
             parse_args(&s(&["--list-presets"])).unwrap(),
-            Some(CliCommand::ListPresets)
+            Some(CliCommand::ListPresets { json: false })
         );
+        assert_eq!(
+            parse_args(&s(&["--list-presets", "--json"])).unwrap(),
+            Some(CliCommand::ListPresets { json: true })
+        );
+        assert!(parse_args(&s(&["--list-presets", "--bad"])).is_err());
         assert_eq!(
             parse_args(&s(&["--preset", "2", "FPS"])).unwrap(),
             Some(CliCommand::ApplyPreset {

@@ -62,7 +62,7 @@ ultimate2-gpui --status [--json]          # Connected controller info & active s
 ultimate2-gpui --battery [--json]         # Waybar / Polybar compatible JSON battery output
 ultimate2-gpui --slot <1|2|3>             # Switch active onboard profile slot
 ultimate2-gpui --rgb <theme>              # Set LED theme (fire | tracing | custom | off)
-ultimate2-gpui --list-presets             # List built-in genre presets
+ultimate2-gpui --list-presets [--json]    # List built-in genre presets
 ultimate2-gpui --preset <1|2|3> <id>      # Apply a built-in preset to a slot and sync
 ultimate2-gpui --list-library [--json]    # List saved local library profiles
 ultimate2-gpui --library <1|2|3> <name>   # Apply a local library profile to a slot and sync
