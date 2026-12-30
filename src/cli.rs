@@ -161,6 +161,24 @@ fn ensure_no_extra_args(cmd: &str, rest: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn parse_path_arg(cmd: &str, raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("File path for {cmd} cannot be empty"));
+    }
+    Ok(PathBuf::from(trimmed))
+}
+
+fn write_json_file(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+        }
+    }
+    fs::write(path, content).map_err(|e| format!("Failed to write {}: {e}", path.display()))
+}
+
 /// Parse CLI arguments (excluding argv[0]). Returns `Ok(None)` when no args are given (launch GUI).
 pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
     if args.is_empty() {
@@ -249,7 +267,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
             ensure_no_extra_args("--export", &args[3..])?;
             Ok(Some(CliCommand::ExportSlot {
                 slot: parse_slot_arg(slot_str)?,
-                path: PathBuf::from(path),
+                path: parse_path_arg("--export", path)?,
             }))
         }
         "--import" | "import" => {
@@ -262,7 +280,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
             ensure_no_extra_args("--import", &args[3..])?;
             Ok(Some(CliCommand::ImportSlot {
                 slot: parse_slot_arg(slot_str)?,
-                path: PathBuf::from(path),
+                path: parse_path_arg("--import", path)?,
             }))
         }
         "--backup" | "backup" => {
@@ -270,14 +288,14 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
                 .get(1)
                 .ok_or_else(|| "Usage: --backup <backup.json>".to_string())?;
             ensure_no_extra_args("--backup", &args[2..])?;
-            Ok(Some(CliCommand::Backup(PathBuf::from(path))))
+            Ok(Some(CliCommand::Backup(parse_path_arg("--backup", path)?)))
         }
         "--restore" | "restore" => {
             let path = args
                 .get(1)
                 .ok_or_else(|| "Usage: --restore <backup.json>".to_string())?;
             ensure_no_extra_args("--restore", &args[2..])?;
-            Ok(Some(CliCommand::Restore(PathBuf::from(path))))
+            Ok(Some(CliCommand::Restore(parse_path_arg("--restore", path)?)))
         }
         "--init-rules" | "init-rules" => {
             let mut force = false;
@@ -1100,8 +1118,8 @@ fn run_export_slot(slot: usize, path: &Path) -> i32 {
             return 1;
         }
     };
-    if let Err(e) = fs::write(path, json) {
-        eprintln!("Failed to write {}: {e}", path.display());
+    if let Err(e) = write_json_file(path, &json) {
+        eprintln!("{e}");
         return 1;
     }
     println!("Exported S{} to {}", slot + 1, path.display());
@@ -1162,13 +1180,13 @@ fn run_backup(path: &Path) -> i32 {
     };
     conn.load_all_macros(&mut cfg);
     match cfg.to_json_pretty() {
-        Ok(json) => match fs::write(path, json) {
+        Ok(json) => match write_json_file(path, &json) {
             Ok(()) => {
                 println!("Backed up all 3 slots to {}", path.display());
                 0
             }
             Err(e) => {
-                eprintln!("Failed to write {}: {e}", path.display());
+                eprintln!("{e}");
                 1
             }
         },
@@ -1883,5 +1901,23 @@ mod tests {
             BatteryAlertAction::Restore(LedTheme::Hotwheel)
         );
         assert!(st.should_apply_rule_rgb());
+    }
+
+    #[test]
+    fn parse_rejects_empty_file_paths_and_write_creates_parents() {
+        assert!(parse_args(&s(&["--export", "1", "   "])).is_err());
+        assert!(parse_args(&s(&["--import", "1", ""])).is_err());
+        assert!(parse_args(&s(&["--backup", " "])).is_err());
+        assert!(parse_args(&s(&["--restore", ""])).is_err());
+
+        let base = std::env::temp_dir().join(format!(
+            "ultimate2-nested-export-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let nested = base.join("sub").join("slot1.json");
+        write_json_file(&nested, "{\"ok\":true}").expect("should create nested dirs and write");
+        assert_eq!(fs::read_to_string(&nested).unwrap(), "{\"ok\":true}");
+        let _ = fs::remove_dir_all(&base);
     }
 }
