@@ -35,7 +35,7 @@ pub enum CliCommand {
     Restore(PathBuf),
     Watch { rules_path: Option<PathBuf>, interval_secs: u64 },
     InitRules { force: bool },
-    CheckRules(Option<PathBuf>),
+    CheckRules { rules_path: Option<PathBuf>, json: bool },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -291,16 +291,19 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
         }
         "--check-rules" | "check-rules" => {
             let mut rules_path = None;
+            let mut json = false;
             for arg in &args[1..] {
-                if arg.starts_with('-') {
+                if arg == "--json" {
+                    json = true;
+                } else if arg.starts_with('-') {
                     return Err(format!("Unknown --check-rules option '{arg}'"));
-                }
-                if rules_path.is_some() {
+                } else if rules_path.is_some() {
                     return Err(format!("Unexpected extra argument '{arg}' for --check-rules"));
+                } else {
+                    rules_path = Some(PathBuf::from(arg));
                 }
-                rules_path = Some(PathBuf::from(arg));
             }
-            Ok(Some(CliCommand::CheckRules(rules_path)))
+            Ok(Some(CliCommand::CheckRules { rules_path, json }))
         }
         "--watch" | "watch" => {
             let mut rules_path = None;
@@ -360,7 +363,8 @@ USAGE:
     ultimate2-gpui --backup <file>           Backup full controller config (all 3 slots) to JSON
     ultimate2-gpui --restore <file>          Restore full controller config from JSON
     ultimate2-gpui --init-rules [--force]    Create example auto-profile rules.json
-    ultimate2-gpui --check-rules [file]      Validate auto-profile rules.json
+    ultimate2-gpui --check-rules [file] [--json]
+                                             Validate auto-profile rules.json
     ultimate2-gpui --watch [rules.json] [--interval <sec>]
                                              Auto-switch profile slot based on running games",
         env!("CARGO_PKG_VERSION")
@@ -611,16 +615,41 @@ fn validate_watch_config_in_dir(cfg: &WatchConfig, lib_dir: &Path) -> Vec<String
     issues
 }
 
-fn run_check_rules(rules_path: Option<PathBuf>) -> i32 {
+fn run_check_rules(rules_path: Option<PathBuf>, as_json: bool) -> i32 {
     let path = rules_path.unwrap_or_else(default_rules_path);
     let cfg = match load_watch_config(&path) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{e}");
+            if as_json {
+                let payload = serde_json::json!({
+                    "path": path.display().to_string(),
+                    "valid": false,
+                    "error": e,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else {
+                eprintln!("{e}");
+            }
             return 1;
         }
     };
     let issues = validate_watch_config(&cfg);
+    if as_json {
+        let payload = serde_json::json!({
+            "path": path.display().to_string(),
+            "valid": issues.is_empty(),
+            "rule_count": cfg.rules.len(),
+            "issues": issues,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_default()
+        );
+        return if issues.is_empty() { 0 } else { 1 };
+    }
     if issues.is_empty() {
         println!(
             "Rules file {} is valid ({} rule(s)).",
@@ -681,7 +710,7 @@ pub fn run(cmd: CliCommand) -> i32 {
                 }
             }
         }
-        CliCommand::CheckRules(rules_path) => run_check_rules(rules_path),
+        CliCommand::CheckRules { rules_path, json } => run_check_rules(rules_path, json),
         CliCommand::Status { json } => run_status(json),
         CliCommand::Battery { json } => run_battery(json),
         CliCommand::SetSlot(slot) => run_set_slot(slot),
@@ -1623,11 +1652,38 @@ mod tests {
     fn parse_check_rules_args() {
         assert_eq!(
             parse_args(&s(&["--check-rules"])).unwrap(),
-            Some(CliCommand::CheckRules(None))
+            Some(CliCommand::CheckRules {
+                rules_path: None,
+                json: false,
+            })
+        );
+        assert_eq!(
+            parse_args(&s(&["--check-rules", "--json"])).unwrap(),
+            Some(CliCommand::CheckRules {
+                rules_path: None,
+                json: true,
+            })
         );
         assert_eq!(
             parse_args(&s(&["--check-rules", "/tmp/custom.json"])).unwrap(),
-            Some(CliCommand::CheckRules(Some(PathBuf::from("/tmp/custom.json"))))
+            Some(CliCommand::CheckRules {
+                rules_path: Some(PathBuf::from("/tmp/custom.json")),
+                json: false,
+            })
+        );
+        assert_eq!(
+            parse_args(&s(&["--check-rules", "/tmp/custom.json", "--json"])).unwrap(),
+            Some(CliCommand::CheckRules {
+                rules_path: Some(PathBuf::from("/tmp/custom.json")),
+                json: true,
+            })
+        );
+        assert_eq!(
+            parse_args(&s(&["--check-rules", "--json", "/tmp/custom.json"])).unwrap(),
+            Some(CliCommand::CheckRules {
+                rules_path: Some(PathBuf::from("/tmp/custom.json")),
+                json: true,
+            })
         );
         assert!(parse_args(&s(&["--check-rules", "--bad"])).is_err());
         assert!(parse_args(&s(&["--check-rules", "a.json", "b.json"])).is_err());

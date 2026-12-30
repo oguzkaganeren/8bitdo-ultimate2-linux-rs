@@ -71,7 +71,8 @@ ultimate2-gpui --import <1|2|3> <file>    # Import a JSON profile into a slot an
 ultimate2-gpui --backup <file>            # Backup all 3 slots to JSON
 ultimate2-gpui --restore <file>           # Restore all 3 slots from JSON
 ultimate2-gpui --init-rules [--force]     # Create ~/.config/ultimate2-gpui/rules.json
-ultimate2-gpui --check-rules [file]       # Validate auto-profile rules.json
+ultimate2-gpui --check-rules [file] [--json]
+                                          # Validate auto-profile rules.json
 ultimate2-gpui --watch [--interval 2]     # Auto-switch profiles & RGB based on running games
 ```
 
