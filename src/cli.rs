@@ -1202,6 +1202,64 @@ fn reload_watch_config_if_changed(
     Some(load_watch_config(path))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatteryAlertAction {
+    None,
+    ActivateRed,
+    Restore(LedTheme),
+    ClearNoRestore,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct BatteryAlertState {
+    active: bool,
+    saved_theme: Option<LedTheme>,
+}
+
+impl BatteryAlertState {
+    fn reset(&mut self) {
+        self.active = false;
+        self.saved_theme = None;
+    }
+
+    fn should_apply_rule_rgb(&self) -> bool {
+        !self.active
+    }
+
+    fn record_rule_theme(&mut self, theme: Option<LedTheme>) {
+        if let Some(t) = theme {
+            self.saved_theme = Some(t);
+        }
+    }
+
+    fn evaluate<F>(
+        &mut self,
+        battery: u8,
+        threshold: u8,
+        fallback_theme: F,
+    ) -> BatteryAlertAction
+    where
+        F: FnOnce() -> Option<LedTheme>,
+    {
+        let thresh = threshold.clamp(5, 50);
+        if battery <= thresh && !self.active {
+            if self.saved_theme.is_none() {
+                self.saved_theme = fallback_theme();
+            }
+            self.active = true;
+            BatteryAlertAction::ActivateRed
+        } else if battery > thresh.saturating_add(5) && self.active {
+            self.active = false;
+            match self.saved_theme.take() {
+                Some(theme) => BatteryAlertAction::Restore(theme),
+                None => BatteryAlertAction::ClearNoRestore,
+            }
+        } else {
+            BatteryAlertAction::None
+        }
+    }
+}
+
 fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
     let path = rules_path.unwrap_or_else(default_rules_path);
     let mut cfg = match load_watch_config(&path) {
@@ -1224,7 +1282,8 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
 
     let mut conn: Option<ControllerConnection> = ControllerConnection::auto_connect();
     let mut last_applied: Option<(usize, Option<LedTheme>, Option<String>)> = None;
-    let mut low_bat_rgb_active = false;
+    let mut alert_state = BatteryAlertState::default();
+    let mut warned_readonly = false;
 
     loop {
         if let Some(res) = reload_watch_config_if_changed(&path, &mut last_mtime) {
@@ -1251,11 +1310,13 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
                 eprintln!("[watch] Controller disconnected; waiting for reconnect...");
                 conn = None;
                 last_applied = None;
-                low_bat_rgb_active = false;
+                alert_state.reset();
+                warned_readonly = false;
             }
         } else {
             conn = ControllerConnection::auto_connect();
             if let Some(ref c) = conn {
+                warned_readonly = false;
                 println!(
                     "[watch] Connected to {} ({})",
                     c.info.model_name,
@@ -1265,6 +1326,18 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
         }
 
         if let Some(ref mut c) = conn {
+            if !c.info.can_write_config {
+                if !warned_readonly {
+                    eprintln!(
+                        "[watch] Connected controller '{}' is read-only; skipping profile writes until a writable interface is available.",
+                        c.info.model_name
+                    );
+                    warned_readonly = true;
+                }
+                thread::sleep(Duration::from_secs(interval_secs));
+                continue;
+            }
+
             let procs = read_running_process_strings();
             let (target_slot, target_rgb, target_lib, reason) = match match_watch_rule(&cfg, &procs)
             {
@@ -1317,9 +1390,17 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
                     }
                 }
                 if c.switch_profile(target_slot).is_ok() {
-                    if let Some(theme) = target_rgb {
-                        let _ = c.set_led_theme(theme);
-                    }
+                    alert_state.record_rule_theme(target_rgb);
+                    let applied_rgb = if alert_state.should_apply_rule_rgb() {
+                        if let Some(theme) = target_rgb {
+                            let _ = c.set_led_theme(theme);
+                            Some(theme)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                     println!(
                         "[watch] Switched to S{}{}{} ({reason})",
                         target_slot + 1,
@@ -1327,7 +1408,7 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
                             .as_ref()
                             .map(|l| format!(" [lib:{l}]"))
                             .unwrap_or_default(),
-                        target_rgb
+                        applied_rgb
                             .map(|t| format!(" + RGB {}", t.label()))
                             .unwrap_or_default()
                     );
@@ -1339,25 +1420,35 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
             if cfg.battery_reactive_rgb {
                 if let Some(bat) = c.refresh_battery() {
                     let thresh = cfg.low_battery_threshold.clamp(5, 50);
-                    if bat <= thresh && !low_bat_rgb_active {
-                        let _ = c.apply_led_config(
-                            target_slot,
-                            LedTheme::Dynamic,
-                            0x00FF_2222,
-                            0x0033_0000,
-                            0x00FF_2222,
-                            0x0033_0000,
-                            8,
-                            &[0x00FF_2222; 24],
-                        );
-                        low_bat_rgb_active = true;
-                        println!("[watch] Battery low ({bat}% <= {thresh}%) — set RGB alert red");
-                    } else if bat > thresh.saturating_add(5) && low_bat_rgb_active {
-                        low_bat_rgb_active = false;
-                        if let Some(theme) = target_rgb {
-                            let _ = c.set_led_theme(theme);
+                    match alert_state.evaluate(bat, thresh, || {
+                        target_rgb.or_else(|| c.get_led_theme())
+                    }) {
+                        BatteryAlertAction::ActivateRed => {
+                            let _ = c.apply_led_config(
+                                target_slot,
+                                LedTheme::Dynamic,
+                                0x00FF_2222,
+                                0x0033_0000,
+                                0x00FF_2222,
+                                0x0033_0000,
+                                8,
+                                &[0x00FF_2222; 24],
+                            );
+                            println!(
+                                "[watch] Battery low ({bat}% <= {thresh}%) — set RGB alert red"
+                            );
                         }
-                        println!("[watch] Battery recovered ({bat}%) — cleared RGB alert");
+                        BatteryAlertAction::Restore(theme) => {
+                            let _ = c.set_led_theme(theme);
+                            println!(
+                                "[watch] Battery recovered ({bat}%) — restored RGB {}",
+                                theme.label()
+                            );
+                        }
+                        BatteryAlertAction::ClearNoRestore => {
+                            println!("[watch] Battery recovered ({bat}%) — cleared RGB alert");
+                        }
+                        BatteryAlertAction::None => {}
                     }
                 }
             }
@@ -1699,5 +1790,42 @@ mod tests {
         assert!(decoded.battery_reactive_rgb);
         assert_eq!(decoded.low_battery_threshold, 18);
         assert_eq!(decoded.rules[0].library_profile.as_deref(), Some("Fighting"));
+    }
+
+    #[test]
+    fn battery_alert_state_preserves_alert_and_restores_theme() {
+        let mut st = BatteryAlertState::default();
+        assert!(st.should_apply_rule_rgb());
+
+        // Above threshold: no action.
+        assert_eq!(
+            st.evaluate(50, 20, || Some(LedTheme::Custom)),
+            BatteryAlertAction::None
+        );
+
+        // Drops to threshold: activates red and remembers hardware theme.
+        assert_eq!(
+            st.evaluate(20, 20, || Some(LedTheme::Custom)),
+            BatteryAlertAction::ActivateRed
+        );
+        assert!(!st.should_apply_rule_rgb());
+
+        // Rule switch while alert is active records new theme without cancelling red alert.
+        st.record_rule_theme(Some(LedTheme::Hotwheel));
+        assert!(!st.should_apply_rule_rgb());
+
+        // Hysteresis band (21..=25) keeps alert active.
+        assert_eq!(
+            st.evaluate(25, 20, || Some(LedTheme::Dynamic)),
+            BatteryAlertAction::None
+        );
+        assert!(!st.should_apply_rule_rgb());
+
+        // Battery recovers above threshold + 5: restores the latest rule theme.
+        assert_eq!(
+            st.evaluate(26, 20, || Some(LedTheme::Dynamic)),
+            BatteryAlertAction::Restore(LedTheme::Hotwheel)
+        );
+        assert!(st.should_apply_rule_rgb());
     }
 }
