@@ -5,8 +5,8 @@
 
 use crate::device::{discover_devices, ControllerConnection};
 use crate::presets::{
-    build_preset, find_builtin_preset, library_dir, list_library_profiles, load_slot_from_library,
-    sanitize_filename, BUILTIN_PRESETS,
+    build_preset, delete_library_profile, find_builtin_preset, library_dir, list_library_profiles,
+    load_slot_from_library, sanitize_filename, save_slot_to_library, BUILTIN_PRESETS,
 };
 use crate::protocol::{ConfigRecord, LedTheme, ProfileSlot};
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,8 @@ pub enum CliCommand {
     ApplyPreset { slot: usize, preset_id: String },
     ListLibrary { json: bool },
     ApplyLibrary { slot: usize, name: String },
+    SaveLibrary { slot: usize, name: Option<String> },
+    DeleteLibrary { name: String },
     ExportSlot { slot: usize, path: PathBuf },
     ImportSlot { slot: usize, path: PathBuf },
     Backup(PathBuf),
@@ -278,6 +280,41 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
                 name: trimmed.to_string(),
             }))
         }
+        "--save-library" | "save-library" => {
+            let slot_str = args
+                .get(1)
+                .ok_or_else(|| "Usage: --save-library <1|2|3> [profile-name]".to_string())?;
+            let name = match args.get(2) {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Err("Profile name cannot be empty".to_string());
+                    }
+                    Some(trimmed.to_string())
+                }
+                None => None,
+            };
+            if args.len() > 3 {
+                ensure_no_extra_args("--save-library", &args[3..])?;
+            }
+            Ok(Some(CliCommand::SaveLibrary {
+                slot: parse_slot_arg(slot_str)?,
+                name,
+            }))
+        }
+        "--delete-library" | "delete-library" => {
+            let name = args
+                .get(1)
+                .ok_or_else(|| "Usage: --delete-library <profile-name>".to_string())?;
+            ensure_no_extra_args("--delete-library", &args[2..])?;
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err("Profile name cannot be empty".to_string());
+            }
+            Ok(Some(CliCommand::DeleteLibrary {
+                name: trimmed.to_string(),
+            }))
+        }
         "--export" | "export" => {
             let slot_str = args
                 .get(1)
@@ -397,6 +434,9 @@ USAGE:
     ultimate2-gpui --preset <1|2|3> <id>     Apply a built-in preset to a slot and sync
     ultimate2-gpui --list-library [--json]   List saved local library profiles
     ultimate2-gpui --library <1|2|3> <name>  Apply a local library profile to a slot and sync
+    ultimate2-gpui --save-library <1|2|3> [name]
+                                             Save a controller slot into the local library
+    ultimate2-gpui --delete-library <name>   Delete a saved local library profile
     ultimate2-gpui --export <1|2|3> <file>   Export a single profile slot to JSON
     ultimate2-gpui --import <1|2|3> <file>   Import a JSON profile into a slot and sync
     ultimate2-gpui --backup <file>           Backup full controller config (all 3 slots) to JSON
@@ -751,6 +791,8 @@ pub fn run(cmd: CliCommand) -> i32 {
         CliCommand::ApplyPreset { slot, preset_id } => run_apply_preset(slot, &preset_id),
         CliCommand::ListLibrary { json } => run_list_library(json),
         CliCommand::ApplyLibrary { slot, name } => run_apply_library(slot, &name),
+        CliCommand::SaveLibrary { slot, name } => run_save_library(slot, name.as_deref()),
+        CliCommand::DeleteLibrary { name } => run_delete_library(&name),
         CliCommand::ExportSlot { slot, path } => run_export_slot(slot, &path),
         CliCommand::ImportSlot { slot, path } => run_import_slot(slot, &path),
         CliCommand::Backup(path) => run_backup(&path),
@@ -1111,6 +1153,60 @@ fn run_apply_library(slot: usize, name: &str) -> i32 {
         slot + 1
     );
     0
+}
+
+fn run_save_library(slot: usize, name: Option<&str>) -> i32 {
+    let Some(mut conn) = ControllerConnection::auto_connect() else {
+        eprintln!("No 8BitDo Ultimate 2 controller connected.");
+        return 1;
+    };
+    let Some(raw) = conn.read_config() else {
+        eprintln!("Failed to read configuration from controller.");
+        return 1;
+    };
+    let Some(mut cfg) = ConfigRecord::decode(&raw) else {
+        eprintln!("Failed to decode controller configuration.");
+        return 1;
+    };
+    conn.load_all_macros(&mut cfg);
+    let mut profile = cfg.slots[slot.min(2)].clone();
+    if let Some(override_name) = name {
+        profile.name = override_name.to_string();
+    }
+    match save_slot_to_library(&profile) {
+        Ok(path) => {
+            println!(
+                "Saved S{} ('{}') to local library at {}",
+                slot + 1,
+                profile.name,
+                path.display()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("Failed to save library profile: {e}");
+            1
+        }
+    }
+}
+
+fn delete_library_profile_in_dir(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let path = resolve_library_profile_path(dir, name)?;
+    delete_library_profile(&path)?;
+    Ok(path)
+}
+
+fn run_delete_library(name: &str) -> i32 {
+    match delete_library_profile_in_dir(&library_dir(), name) {
+        Ok(path) => {
+            println!("Deleted library profile '{}' ({})", name, path.display());
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
 }
 
 fn run_export_slot(slot: usize, path: &Path) -> i32 {
@@ -1817,6 +1913,58 @@ mod tests {
         assert!(parse_args(&s(&["--library", "1", "   "])).is_err());
         assert!(parse_args(&s(&["--library", "4", "Elden Ring"])).is_err());
         assert!(parse_args(&s(&["--library", "1"])).is_err());
+
+        assert_eq!(
+            parse_args(&s(&["--save-library", "2"])).unwrap(),
+            Some(CliCommand::SaveLibrary {
+                slot: 1,
+                name: None,
+            })
+        );
+        assert_eq!(
+            parse_args(&s(&["--save-library", "2", "Boss Fight"])).unwrap(),
+            Some(CliCommand::SaveLibrary {
+                slot: 1,
+                name: Some("Boss Fight".to_string()),
+            })
+        );
+        assert!(parse_args(&s(&["--save-library", "2", "   "])).is_err());
+        assert!(parse_args(&s(&["--save-library", "2", "Boss", "extra"])).is_err());
+        assert!(parse_args(&s(&["--save-library", "4"])).is_err());
+
+        assert_eq!(
+            parse_args(&s(&["--delete-library", "Boss Fight"])).unwrap(),
+            Some(CliCommand::DeleteLibrary {
+                name: "Boss Fight".to_string(),
+            })
+        );
+        assert!(parse_args(&s(&["--delete-library"])).is_err());
+        assert!(parse_args(&s(&["--delete-library", "   "])).is_err());
+        assert!(parse_args(&s(&["--delete-library", "Boss", "extra"])).is_err());
+    }
+
+    #[test]
+    fn delete_library_profile_removes_matching_entry() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ultimate2-lib-delete-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let slot = ProfileSlot {
+            name: "Arena Custom".to_string(),
+            ..Default::default()
+        };
+        let file_path = tmp_dir.join("arena-custom.json");
+        fs::write(&file_path, slot.to_json_pretty().unwrap()).unwrap();
+
+        let deleted = delete_library_profile_in_dir(&tmp_dir, "arena custom")
+            .expect("should delete by display name");
+        assert_eq!(deleted, file_path);
+        assert!(!file_path.exists());
+        assert!(delete_library_profile_in_dir(&tmp_dir, "arena custom").is_err());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]

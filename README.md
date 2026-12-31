@@ -66,6 +66,9 @@ ultimate2-gpui --list-presets [--json]    # List built-in genre presets
 ultimate2-gpui --preset <1|2|3> <id>      # Apply a built-in preset to a slot and sync
 ultimate2-gpui --list-library [--json]    # List saved local library profiles
 ultimate2-gpui --library <1|2|3> <name>   # Apply a local library profile to a slot and sync
+ultimate2-gpui --save-library <1|2|3> [name]
+                                          # Save a controller slot into the local library
+ultimate2-gpui --delete-library <name>    # Delete a saved local library profile
 ultimate2-gpui --export <1|2|3> <file>    # Export a single profile slot to JSON
 ultimate2-gpui --import <1|2|3> <file>    # Import a JSON profile into a slot and sync
 ultimate2-gpui --backup <file>            # Backup all 3 slots to JSON
