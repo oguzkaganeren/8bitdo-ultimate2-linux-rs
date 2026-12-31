@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -169,14 +170,34 @@ fn parse_path_arg(cmd: &str, raw: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(trimmed))
 }
 
-fn write_json_file(path: &Path, content: &str) -> Result<(), String> {
+static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn write_json_file(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
         }
     }
-    fs::write(path, content).map_err(|e| format!("Failed to write {}: {e}", path.display()))
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(".{file_name}.{}.{seq}.tmp", std::process::id());
+    let tmp_path = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    };
+    if let Err(e) = fs::write(&tmp_path, content) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to write {}: {e}", path.display()));
+    }
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to save {}: {e}", path.display()));
+    }
+    Ok(())
 }
 
 /// Parse CLI arguments (excluding argv[0]). Returns `Ok(None)` when no args are given (launch GUI).
@@ -318,7 +339,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
                 } else if rules_path.is_some() {
                     return Err(format!("Unexpected extra argument '{arg}' for --check-rules"));
                 } else {
-                    rules_path = Some(PathBuf::from(arg));
+                    rules_path = Some(parse_path_arg("--check-rules", arg)?);
                 }
             }
             Ok(Some(CliCommand::CheckRules { rules_path, json }))
@@ -345,7 +366,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
                                 "Unexpected extra argument '{other}' for --watch"
                             ));
                         }
-                        rules_path = Some(PathBuf::from(other));
+                        rules_path = Some(parse_path_arg("--watch", other)?);
                         i += 1;
                     }
                     other => return Err(format!("Unknown --watch option '{other}'")),
@@ -448,11 +469,8 @@ pub fn load_or_default_watch_config() -> WatchConfig {
 
 pub fn save_watch_config(cfg: &WatchConfig) -> Result<PathBuf, String> {
     let path = default_rules_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Create dir failed: {e}"))?;
-    }
     let json = serde_json::to_string_pretty(cfg).map_err(|e| format!("Serialize error: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Write error: {e}"))?;
+    write_json_file(&path, &json)?;
     Ok(path)
 }
 
@@ -695,14 +713,10 @@ fn init_rules_at(path: &Path, force: bool) -> Result<(), String> {
             path.display()
         ));
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Error creating directory {}: {e}", parent.display()))?;
-    }
     let sample = WatchConfig::default();
     let json = serde_json::to_string_pretty(&sample)
         .map_err(|e| format!("Failed to serialize rules: {e}"))?;
-    fs::write(path, json).map_err(|e| format!("Failed to write {}: {e}", path.display()))
+    write_json_file(path, &json)
 }
 
 pub fn run(cmd: CliCommand) -> i32 {
@@ -983,11 +997,13 @@ fn resolve_library_profile_path(dir: &Path, name: &str) -> Result<PathBuf, Strin
         return Ok(direct);
     }
     if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
+        let mut paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+            .collect();
+        paths.sort();
+        for path in paths {
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                 if stem.eq_ignore_ascii_case(trimmed) {
                     return Ok(path);
@@ -1909,6 +1925,8 @@ mod tests {
         assert!(parse_args(&s(&["--import", "1", ""])).is_err());
         assert!(parse_args(&s(&["--backup", " "])).is_err());
         assert!(parse_args(&s(&["--restore", ""])).is_err());
+        assert!(parse_args(&s(&["--check-rules", "   "])).is_err());
+        assert!(parse_args(&s(&["--watch", ""])).is_err());
 
         let base = std::env::temp_dir().join(format!(
             "ultimate2-nested-export-{}",
@@ -1918,6 +1936,15 @@ mod tests {
         let nested = base.join("sub").join("slot1.json");
         write_json_file(&nested, "{\"ok\":true}").expect("should create nested dirs and write");
         assert_eq!(fs::read_to_string(&nested).unwrap(), "{\"ok\":true}");
+
+        // Atomic overwrite replaces contents and leaves no stray temporary files behind.
+        write_json_file(&nested, "{\"ok\":2}").expect("atomic overwrite should succeed");
+        assert_eq!(fs::read_to_string(&nested).unwrap(), "{\"ok\":2}");
+        let entries: Vec<_> = fs::read_dir(nested.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(entries.len(), 1);
         let _ = fs::remove_dir_all(&base);
     }
 }

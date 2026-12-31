@@ -1,6 +1,6 @@
 //! Built-in genre presets and unlimited local profile library storage.
 
-use crate::cli::config_root_dir;
+use crate::cli::{config_root_dir, write_json_file};
 use crate::protocol::{
     default_mappings, ConfigRecord, MacroRecord, ProfileSlot, FEAT_TRIGGER_RUMBLE,
 };
@@ -197,13 +197,12 @@ pub fn list_library_profiles() -> Vec<LibraryEntry> {
 
 pub fn save_slot_to_library(slot: &ProfileSlot) -> Result<PathBuf, String> {
     let dir = library_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("Create dir failed: {e}"))?;
     let fname = format!("{}.json", sanitize_filename(&slot.name));
     let path = dir.join(fname);
     let json = slot
         .to_json_pretty()
         .map_err(|e| format!("Serialize error: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Write error: {e}"))?;
+    write_json_file(&path, &json)?;
     Ok(path)
 }
 
@@ -218,13 +217,10 @@ pub fn delete_library_profile(path: &Path) -> Result<(), String> {
 
 pub fn save_full_backup(cfg: &ConfigRecord) -> Result<PathBuf, String> {
     let path = full_backup_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Create dir failed: {e}"))?;
-    }
     let json = cfg
         .to_json_pretty()
         .map_err(|e| format!("Serialize error: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Write error: {e}"))?;
+    write_json_file(&path, &json)?;
     Ok(path)
 }
 
@@ -241,7 +237,6 @@ pub fn macros_dir() -> PathBuf {
 
 pub fn save_macro_json(rec: &MacroRecord, fallback_idx: usize) -> Result<PathBuf, String> {
     let dir = macros_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("Create dir failed: {e}"))?;
     let base = if rec.name.trim().is_empty() {
         format!("macro-{}", fallback_idx + 1)
     } else {
@@ -249,7 +244,7 @@ pub fn save_macro_json(rec: &MacroRecord, fallback_idx: usize) -> Result<PathBuf
     };
     let path = dir.join(format!("{base}.json"));
     let json = serde_json::to_string_pretty(rec).map_err(|e| format!("Serialize error: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Write error: {e}"))?;
+    write_json_file(&path, &json)?;
     Ok(path)
 }
 
@@ -304,11 +299,8 @@ pub fn load_rgb_favorites() -> Vec<u32> {
 
 pub fn save_rgb_favorites(colors: &[u32]) -> Result<(), String> {
     let path = rgb_favorites_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Create dir failed: {e}"))?;
-    }
     let json = serde_json::to_string_pretty(colors).map_err(|e| format!("Serialize error: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Write error: {e}"))
+    write_json_file(&path, &json)
 }
 
 /// Parse a `#RRGGBB` or `RRGGBB` hex color string into `0x00RRGGBB`.
