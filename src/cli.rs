@@ -3,7 +3,7 @@
 //! Invoked automatically when command-line flags are passed to `ultimate2-gpui`.
 //! When run with no arguments, the native GPUI desktop interface launches as usual.
 
-use crate::device::{discover_devices, ControllerConnection};
+use crate::device::{discover_devices, ControllerConnection, DiscoveredDevice};
 use crate::presets::{
     build_preset, delete_library_profile, find_builtin_preset, library_dir, list_library_profiles,
     load_slot_from_library, sanitized_filename_strict, save_slot_to_library, BUILTIN_PRESETS,
@@ -22,6 +22,7 @@ use std::time::{Duration, SystemTime};
 pub enum CliCommand {
     Help,
     Version,
+    ListDevices { json: bool },
     Status { json: bool },
     Battery { json: bool },
     SetSlot(usize),
@@ -213,6 +214,10 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
     match first {
         "-h" | "--help" | "help" => Ok(Some(CliCommand::Help)),
         "-V" | "--version" | "version" => Ok(Some(CliCommand::Version)),
+        "--list-devices" | "list-devices" => {
+            let json = parse_json_only_flag("--list-devices", &args[1..])?;
+            Ok(Some(CliCommand::ListDevices { json }))
+        }
         "--status" | "status" => {
             let json = parse_json_only_flag("--status", &args[1..])?;
             Ok(Some(CliCommand::Status { json }))
@@ -426,6 +431,7 @@ pub fn print_help() {
 
 USAGE:
     ultimate2-gpui                           Launch the desktop GUI
+    ultimate2-gpui --list-devices [--json]   List all discovered 8BitDo controllers
     ultimate2-gpui --status [--json]         Show connected controller status
     ultimate2-gpui --battery [--json]        Show battery level (Waybar/Polybar compatible JSON)
     ultimate2-gpui --slot <1|2|3>            Switch active onboard profile slot
@@ -783,6 +789,7 @@ pub fn run(cmd: CliCommand) -> i32 {
             }
         }
         CliCommand::CheckRules { rules_path, json } => run_check_rules(rules_path, json),
+        CliCommand::ListDevices { json } => run_list_devices(json),
         CliCommand::Status { json } => run_status(json),
         CliCommand::Battery { json } => run_battery(json),
         CliCommand::SetSlot(slot) => run_set_slot(slot),
@@ -802,6 +809,60 @@ pub fn run(cmd: CliCommand) -> i32 {
             interval_secs,
         } => run_watch(rules_path, interval_secs),
     }
+}
+
+fn format_discovered_devices(devices: &[DiscoveredDevice], as_json: bool) -> String {
+    if as_json {
+        let items: Vec<_> = devices
+            .iter()
+            .enumerate()
+            .map(|(idx, d)| {
+                serde_json::json!({
+                    "index": idx + 1,
+                    "name": d.name,
+                    "vid": format!("0x{:04x}", d.vid),
+                    "pid": format!("0x{:04x}", d.pid),
+                    "transport": d.transport.short_label(),
+                    "hidraw_path": d.hidraw_path.display().to_string(),
+                    "js_path": d.js_path.as_ref().map(|p| p.display().to_string()),
+                    "event_path": d.event_path.as_ref().map(|p| p.display().to_string()),
+                    "has_config_channel": d.has_config_channel,
+                    "permission_denied": d.permission_denied,
+                })
+            })
+            .collect();
+        return serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".to_string());
+    }
+    if devices.is_empty() {
+        return "No 8BitDo controllers discovered.".to_string();
+    }
+    let mut lines = Vec::with_capacity(devices.len());
+    for (idx, d) in devices.iter().enumerate() {
+        let access = if d.permission_denied {
+            "PERM DENIED"
+        } else if d.has_config_channel {
+            "read/write"
+        } else {
+            "read-only"
+        };
+        lines.push(format!(
+            "#{:<2} {:<38} {:04x}:{:04x}  {:<4}  {:<13}  [{}]",
+            idx + 1,
+            d.name,
+            d.vid,
+            d.pid,
+            d.transport.short_label(),
+            d.hidraw_path.display(),
+            access,
+        ));
+    }
+    lines.join("\n")
+}
+
+fn run_list_devices(as_json: bool) -> i32 {
+    let devices = discover_devices();
+    println!("{}", format_discovered_devices(&devices, as_json));
+    0
 }
 
 fn run_status(as_json: bool) -> i32 {
@@ -1667,6 +1728,67 @@ mod tests {
             parse_args(&s(&["--battery", "--json"])).unwrap(),
             Some(CliCommand::Battery { json: true })
         );
+        assert_eq!(
+            parse_args(&s(&["--list-devices"])).unwrap(),
+            Some(CliCommand::ListDevices { json: false })
+        );
+        assert_eq!(
+            parse_args(&s(&["--list-devices", "--json"])).unwrap(),
+            Some(CliCommand::ListDevices { json: true })
+        );
+        assert!(parse_args(&s(&["--list-devices", "--bogus"])).is_err());
+    }
+
+    #[test]
+    fn format_discovered_devices_renders_text_and_json() {
+        use crate::device::Transport;
+        assert_eq!(
+            format_discovered_devices(&[], false),
+            "No 8BitDo controllers discovered."
+        );
+        assert_eq!(format_discovered_devices(&[], true), "[]");
+
+        let sample = vec![
+            DiscoveredDevice {
+                hidraw_path: PathBuf::from("/dev/hidraw3"),
+                js_path: Some(PathBuf::from("/dev/input/js0")),
+                event_path: Some(PathBuf::from("/dev/input/event12")),
+                vid: 0x2dc8,
+                pid: 0x310b,
+                bus: 0x0003,
+                transport: Transport::Usb,
+                has_config_channel: true,
+                permission_denied: false,
+                name: "8BitDo Ultimate 2 (USB XInput)".to_string(),
+            },
+            DiscoveredDevice {
+                hidraw_path: PathBuf::from("/dev/hidraw4"),
+                js_path: None,
+                event_path: None,
+                vid: 0x2dc8,
+                pid: 0x6012,
+                bus: 0x0005,
+                transport: Transport::Bluetooth,
+                has_config_channel: false,
+                permission_denied: true,
+                name: "8BitDo Ultimate 2 (Bluetooth)".to_string(),
+            },
+        ];
+
+        let text = format_discovered_devices(&sample, false);
+        assert!(text.contains("/dev/hidraw3"));
+        assert!(text.contains("[read/write]"));
+        assert!(text.contains("2dc8:6012"));
+        assert!(text.contains("[PERM DENIED]"));
+
+        let json_out = format_discovered_devices(&sample, true);
+        let parsed: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+        let arr = parsed.as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["pid"], "0x310b");
+        assert_eq!(arr[0]["has_config_channel"], true);
+        assert_eq!(arr[1]["permission_denied"], true);
+        assert_eq!(arr[1]["transport"], "BT");
     }
 
     #[test]

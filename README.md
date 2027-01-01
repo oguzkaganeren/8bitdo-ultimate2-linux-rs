@@ -58,6 +58,7 @@ Inspired by the reverse-engineered hardware protocol from [MiguelSanzBr/8bitdo-u
 The same `ultimate2-gpui` binary works headlessly when CLI flags are passed:
 
 ```bash
+ultimate2-gpui --list-devices [--json]    # List all discovered 8BitDo controllers
 ultimate2-gpui --status [--json]          # Connected controller info & active slot
 ultimate2-gpui --battery [--json]         # Waybar / Polybar compatible JSON battery output
 ultimate2-gpui --slot <1|2|3>             # Switch active onboard profile slot
