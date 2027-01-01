@@ -6,7 +6,7 @@
 use crate::device::{discover_devices, ControllerConnection};
 use crate::presets::{
     build_preset, delete_library_profile, find_builtin_preset, library_dir, list_library_profiles,
-    load_slot_from_library, sanitize_filename, save_slot_to_library, BUILTIN_PRESETS,
+    load_slot_from_library, sanitized_filename_strict, save_slot_to_library, BUILTIN_PRESETS,
 };
 use crate::protocol::{ConfigRecord, LedTheme, ProfileSlot};
 use serde::{Deserialize, Serialize};
@@ -1034,9 +1034,11 @@ fn resolve_library_profile_path(dir: &Path, name: &str) -> Result<PathBuf, Strin
     if trimmed.is_empty() {
         return Err("Profile name cannot be empty.".to_string());
     }
-    let direct = dir.join(format!("{}.json", sanitize_filename(trimmed)));
-    if direct.exists() {
-        return Ok(direct);
+    if let Some(stem) = sanitized_filename_strict(trimmed) {
+        let direct = dir.join(format!("{stem}.json"));
+        if direct.exists() {
+            return Ok(direct);
+        }
     }
     if let Ok(entries) = fs::read_dir(dir) {
         let mut paths: Vec<PathBuf> = entries
@@ -1391,6 +1393,17 @@ impl BatteryAlertState {
         }
     }
 
+    fn disable(&mut self) -> BatteryAlertAction {
+        if !self.active {
+            return BatteryAlertAction::None;
+        }
+        self.active = false;
+        match self.saved_theme.take() {
+            Some(theme) => BatteryAlertAction::Restore(theme),
+            None => BatteryAlertAction::ClearNoRestore,
+        }
+    }
+
     fn evaluate<F>(
         &mut self,
         battery: u8,
@@ -1609,6 +1622,20 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
                         }
                         BatteryAlertAction::None => {}
                     }
+                }
+            } else {
+                match alert_state.disable() {
+                    BatteryAlertAction::Restore(theme) => {
+                        let _ = c.set_led_theme(theme);
+                        println!(
+                            "[watch] Battery-reactive RGB disabled — restored RGB {}",
+                            theme.label()
+                        );
+                    }
+                    BatteryAlertAction::ClearNoRestore => {
+                        println!("[watch] Battery-reactive RGB disabled — cleared RGB alert");
+                    }
+                    BatteryAlertAction::ActivateRed | BatteryAlertAction::None => {}
                 }
             }
         }
@@ -1991,6 +2018,16 @@ mod tests {
         );
         assert!(resolve_library_profile_path(&tmp_dir, "nonexistent").is_err());
 
+        // Symbol-only queries must never collide with an existing `profile.json` fallback file.
+        let fallback_file = tmp_dir.join("profile.json");
+        fs::write(&fallback_file, ProfileSlot::default().to_json_pretty().unwrap()).unwrap();
+        assert!(resolve_library_profile_path(&tmp_dir, "!!!").is_err());
+        assert!(resolve_library_profile_path(&tmp_dir, "---").is_err());
+        assert_eq!(
+            resolve_library_profile_path(&tmp_dir, "profile").unwrap(),
+            fallback_file
+        );
+
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 
@@ -2065,6 +2102,16 @@ mod tests {
             BatteryAlertAction::Restore(LedTheme::Hotwheel)
         );
         assert!(st.should_apply_rule_rgb());
+
+        // Disabling battery_reactive_rgb while an alert is active clears and restores theme.
+        assert_eq!(
+            st.evaluate(15, 20, || Some(LedTheme::Custom)),
+            BatteryAlertAction::ActivateRed
+        );
+        assert!(!st.should_apply_rule_rgb());
+        assert_eq!(st.disable(), BatteryAlertAction::Restore(LedTheme::Custom));
+        assert!(st.should_apply_rule_rgb());
+        assert_eq!(st.disable(), BatteryAlertAction::None);
     }
 
     #[test]

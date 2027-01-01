@@ -138,7 +138,7 @@ pub fn full_backup_path() -> PathBuf {
     config_root_dir().join("backup-all.json")
 }
 
-pub fn sanitize_filename(name: &str) -> String {
+pub fn sanitized_filename_strict(name: &str) -> Option<String> {
     let slug: String = name
         .trim()
         .chars()
@@ -152,10 +152,14 @@ pub fn sanitize_filename(name: &str) -> String {
         .collect();
     let trimmed = slug.trim_matches('-');
     if trimmed.is_empty() {
-        "profile".to_string()
+        None
     } else {
-        trimmed.chars().take(40).collect()
+        Some(trimmed.chars().take(40).collect())
     }
+}
+
+pub fn sanitize_filename(name: &str) -> String {
+    sanitized_filename_strict(name).unwrap_or_else(|| "profile".to_string())
 }
 
 pub fn list_library_profiles() -> Vec<LibraryEntry> {
