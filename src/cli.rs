@@ -1062,6 +1062,21 @@ fn run_list_presets(as_json: bool) -> i32 {
     0
 }
 
+fn apply_slot_to_raw_config(
+    raw: Option<&[u8]>,
+    slot: usize,
+    profile: ProfileSlot,
+    cfg_size: usize,
+) -> Result<(ConfigRecord, Vec<u8>), String> {
+    let raw_bytes =
+        raw.ok_or_else(|| "Failed to read existing configuration from controller.".to_string())?;
+    let mut cfg = ConfigRecord::decode(raw_bytes)
+        .ok_or_else(|| "Failed to decode existing controller configuration.".to_string())?;
+    cfg.slots[slot.min(2)] = profile;
+    let encoded = cfg.encode_with_size(Some(raw_bytes), cfg_size);
+    Ok((cfg, encoded))
+}
+
 fn run_apply_preset(slot: usize, preset_id: &str) -> i32 {
     let Some(preset) = find_builtin_preset(preset_id) else {
         eprintln!("Unknown preset '{preset_id}'.");
@@ -1076,12 +1091,18 @@ fn run_apply_preset(slot: usize, preset_id: &str) -> i32 {
         return 1;
     }
     let raw = conn.read_config();
-    let mut cfg = raw
-        .as_deref()
-        .and_then(ConfigRecord::decode)
-        .unwrap_or_default();
-    cfg.slots[slot.min(2)] = build_preset(preset.id);
-    let encoded = cfg.encode_with_size(raw.as_deref(), conn.cfg_size);
+    let (_, encoded) = match apply_slot_to_raw_config(
+        raw.as_deref(),
+        slot,
+        build_preset(preset.id),
+        conn.cfg_size,
+    ) {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
     if let Err(e) = conn.write_config(&encoded) {
         eprintln!("Failed to write preset to controller: {e}");
         return 1;
@@ -1194,26 +1215,32 @@ fn run_apply_library(slot: usize, name: &str) -> i32 {
         return 1;
     }
     let raw = conn.read_config();
-    let mut cfg = raw
-        .as_deref()
-        .and_then(ConfigRecord::decode)
-        .unwrap_or_default();
     let display_name = if profile.name.trim().is_empty() {
         name.to_string()
     } else {
         profile.name.clone()
     };
-    cfg.slots[slot.min(2)] = profile;
-    let encoded = cfg.encode_with_size(raw.as_deref(), conn.cfg_size);
+    let target = slot.min(2);
+    let (cfg, encoded) = match apply_slot_to_raw_config(raw.as_deref(), target, profile, conn.cfg_size)
+    {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
     if let Err(e) = conn.write_config(&encoded) {
         eprintln!("Failed to write library profile to controller: {e}");
         return 1;
     }
-    let _ = conn.save_all_macros(&cfg);
+    if let Err(e) = conn.save_slot_macros(&cfg.slots[target]) {
+        eprintln!("Failed to write macros for library profile to controller: {e}");
+        return 1;
+    }
     println!(
         "Applied library profile '{}' to S{} and synced to controller",
         display_name,
-        slot + 1
+        target + 1
     );
     0
 }
@@ -1325,18 +1352,24 @@ fn run_import_slot(slot: usize, path: &Path) -> i32 {
         return 1;
     }
     let raw = conn.read_config();
-    let mut cfg = raw
-        .as_deref()
-        .and_then(ConfigRecord::decode)
-        .unwrap_or_default();
-    cfg.slots[slot.min(2)] = imported;
-    let encoded = cfg.encode_with_size(raw.as_deref(), conn.cfg_size);
+    let target = slot.min(2);
+    let (cfg, encoded) =
+        match apply_slot_to_raw_config(raw.as_deref(), target, imported, conn.cfg_size) {
+            Ok(res) => res,
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        };
     if let Err(e) = conn.write_config(&encoded) {
         eprintln!("Failed to write config: {e}");
         return 1;
     }
-    let _ = conn.save_all_macros(&cfg);
-    println!("Imported {} into S{} and synced to controller", path.display(), slot + 1);
+    if let Err(e) = conn.save_slot_macros(&cfg.slots[target]) {
+        eprintln!("Failed to write slot macros: {e}");
+        return 1;
+    }
+    println!("Imported {} into S{} and synced to controller", path.display(), target + 1);
     0
 }
 
@@ -1607,7 +1640,8 @@ fn run_watch(rules_path: Option<PathBuf>, interval_secs: u64) -> i32 {
                                         eprintln!(
                                             "[watch] Failed to flash library profile '{lib_name}': {e}"
                                         );
-                                    } else if let Err(e) = c.save_all_macros(&rec) {
+                                    } else if let Err(e) = c.save_slot_macros(&rec.slots[target_slot])
+                                    {
                                         eprintln!(
                                             "[watch] Failed to flash macros for '{lib_name}': {e}"
                                         );
@@ -2263,5 +2297,30 @@ mod tests {
             .collect();
         assert_eq!(entries.len(), 1);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn apply_slot_to_raw_config_preserves_sibling_slots_and_rejects_missing_read() {
+        use crate::protocol::CFG_SIZE;
+
+        let preset = build_preset("fps");
+        assert!(apply_slot_to_raw_config(None, 0, preset.clone(), CFG_SIZE).is_err());
+        assert!(apply_slot_to_raw_config(Some(&[0u8; 16]), 0, preset.clone(), CFG_SIZE).is_err());
+
+        let mut existing = ConfigRecord::default();
+        existing.slots[0].name = "Keep Slot 1".to_string();
+        existing.slots[2].name = "Keep Slot 3".to_string();
+        existing.slots[2].ls_start = 17;
+        let raw = existing.encode(None);
+
+        let (updated, encoded) = apply_slot_to_raw_config(Some(&raw), 1, preset, CFG_SIZE)
+            .expect("valid raw config should update target slot");
+        assert_eq!(updated.slots[0].name, "Keep Slot 1");
+        assert_eq!(updated.slots[1].name, "FPS Pro");
+        assert_eq!(updated.slots[2].name, "Keep Slot 3");
+
+        let decoded = ConfigRecord::decode(&encoded).expect("encoded config should decode");
+        assert_eq!(decoded.slots[2].ls_start, 17);
+        assert_eq!(decoded.slots[1].mappings[18], 0x0000_2000);
     }
 }

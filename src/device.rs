@@ -10,9 +10,9 @@
 
 use crate::protocol::{
     build_request, crc16_modbus, decode_macro_steps, encode_macro_steps, led_section_offsets,
-    parse_dinput, parse_reply, ConfigRecord, DInputState, LedTheme, MacroStep, ANSWER_PAD,
-    ANSWER_VERSION, CFG_SIZE, CFG_SIZE_U2_BT, CHUNK, CMD_COMMIT, CMD_GET_THEME, CMD_INFO,
-    CMD_LIVE, CMD_MACRO_ERASE, CMD_MACRO_READ, CMD_MACRO_WRITE, CMD_READ, CMD_REPORT,
+    parse_dinput, parse_reply, ConfigRecord, DInputState, LedTheme, MacroStep, ProfileSlot,
+    ANSWER_PAD, ANSWER_VERSION, CFG_SIZE, CFG_SIZE_U2_BT, CHUNK, CMD_COMMIT, CMD_GET_THEME,
+    CMD_INFO, CMD_LIVE, CMD_MACRO_ERASE, CMD_MACRO_READ, CMD_MACRO_WRITE, CMD_READ, CMD_REPORT,
     CMD_SET_THEME, CMD_WRITE, COMMIT_KEY, COMMIT_KEY_BT, MACRO_AREA, MACRO_CHUNK,
     MODEL_U2_BT_DONGLE, MODEL_U2_BT_WIRED, PID_24G, PID_24G_DONGLE, PID_24G_IDLE, PID_BT_CONFIG,
     PID_BT_XINPUT, PID_U2_DINPUT, PID_U2_DONGLE, PID_U2_USB_XINPUT, QUERY_PAD, QUERY_VERSION,
@@ -979,17 +979,27 @@ impl ControllerConnection {
         }
     }
 
+    /// Write macro step payloads for a single profile slot to controller macro flash,
+    /// leaving sibling slots' macro flash regions untouched.
+    pub fn save_slot_macros(&mut self, slot: &ProfileSlot) -> io::Result<()> {
+        if !self.info.can_write_config {
+            return Ok(());
+        }
+        for mac in &slot.macros {
+            if !mac.steps.is_empty() || mac.max_steps > 0 {
+                self.write_macro_steps(mac.offset, &mac.steps)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Write macro step payloads for all slots to controller macro flash.
     pub fn save_all_macros(&mut self, cfg: &ConfigRecord) -> io::Result<()> {
         if !self.info.can_write_config {
             return Ok(());
         }
         for slot in &cfg.slots {
-            for mac in &slot.macros {
-                if !mac.steps.is_empty() || mac.max_steps > 0 {
-                    self.write_macro_steps(mac.offset, &mac.steps)?;
-                }
-            }
+            self.save_slot_macros(slot)?;
         }
         Ok(())
     }
