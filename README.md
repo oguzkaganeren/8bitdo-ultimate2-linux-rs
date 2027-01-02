@@ -77,6 +77,8 @@ ultimate2-gpui --restore <file>           # Restore all 3 slots from JSON
 ultimate2-gpui --init-rules [--force]     # Create ~/.config/ultimate2-gpui/rules.json
 ultimate2-gpui --check-rules [file] [--json]
                                           # Validate auto-profile rules.json
+ultimate2-gpui --match-rule <process> [file] [--json]
+                                          # Test which auto-profile rule matches a process name
 ultimate2-gpui --watch [--interval 2]     # Auto-switch profiles & RGB based on running games
 ```
 

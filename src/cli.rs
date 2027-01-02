@@ -40,6 +40,11 @@ pub enum CliCommand {
     Watch { rules_path: Option<PathBuf>, interval_secs: u64 },
     InitRules { force: bool },
     CheckRules { rules_path: Option<PathBuf>, json: bool },
+    MatchRule {
+        process: String,
+        rules_path: Option<PathBuf>,
+        json: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -386,6 +391,36 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliCommand>, String> {
             }
             Ok(Some(CliCommand::CheckRules { rules_path, json }))
         }
+        "--match-rule" | "match-rule" => {
+            let raw_proc = args
+                .get(1)
+                .ok_or_else(|| "Usage: --match-rule <process> [rules.json] [--json]".to_string())?;
+            if raw_proc.starts_with('-') {
+                return Err("Usage: --match-rule <process> [rules.json] [--json]".to_string());
+            }
+            let process = raw_proc.trim();
+            if process.is_empty() {
+                return Err("Process name for --match-rule cannot be empty".to_string());
+            }
+            let mut rules_path = None;
+            let mut json = false;
+            for arg in &args[2..] {
+                if arg == "--json" {
+                    json = true;
+                } else if arg.starts_with('-') {
+                    return Err(format!("Unknown --match-rule option '{arg}'"));
+                } else if rules_path.is_some() {
+                    return Err(format!("Unexpected extra argument '{arg}' for --match-rule"));
+                } else {
+                    rules_path = Some(parse_path_arg("--match-rule", arg)?);
+                }
+            }
+            Ok(Some(CliCommand::MatchRule {
+                process: process.to_string(),
+                rules_path,
+                json,
+            }))
+        }
         "--watch" | "watch" => {
             let mut rules_path = None;
             let mut interval_secs = 2u64;
@@ -450,6 +485,8 @@ USAGE:
     ultimate2-gpui --init-rules [--force]    Create example auto-profile rules.json
     ultimate2-gpui --check-rules [file] [--json]
                                              Validate auto-profile rules.json
+    ultimate2-gpui --match-rule <process> [file] [--json]
+                                             Test which auto-profile rule matches a process name
     ultimate2-gpui --watch [rules.json] [--interval <sec>]
                                              Auto-switch profile slot based on running games",
         env!("CARGO_PKG_VERSION")
@@ -752,6 +789,86 @@ fn run_check_rules(rules_path: Option<PathBuf>, as_json: bool) -> i32 {
     }
 }
 
+fn format_rule_match(cfg: &WatchConfig, process: &str, rules_path: &Path, as_json: bool) -> String {
+    let needle = process.to_ascii_lowercase();
+    let matched = cfg.rules.iter().enumerate().find(|(_, rule)| {
+        let pattern = rule.process.trim().to_ascii_lowercase();
+        !pattern.is_empty() && needle.contains(&pattern)
+    });
+    let (is_matched, rule_index, rule_pattern, slot, rgb, library_profile) = match matched {
+        Some((idx, rule)) => (
+            true,
+            Some(idx + 1),
+            Some(rule.process.clone()),
+            rule.slot.clamp(1, 3),
+            rule.rgb.clone(),
+            rule.library_profile.clone(),
+        ),
+        None => (
+            false,
+            None,
+            None,
+            cfg.default_slot.clamp(1, 3),
+            cfg.default_rgb.clone(),
+            None,
+        ),
+    };
+
+    if as_json {
+        let payload = serde_json::json!({
+            "query": process,
+            "rules_path": rules_path.display().to_string(),
+            "matched": is_matched,
+            "rule_index": rule_index,
+            "rule_process": rule_pattern,
+            "slot": slot,
+            "rgb": rgb,
+            "library_profile": library_profile,
+        });
+        return serde_json::to_string_pretty(&payload).unwrap_or_default();
+    }
+
+    let mut lines = Vec::new();
+    if let (Some(idx), Some(pattern)) = (rule_index, rule_pattern) {
+        lines.push(format!("Matched rule #{idx} ('{pattern}') for '{process}'"));
+    } else {
+        lines.push(format!("No rule matched '{process}' (using default fallback)"));
+    }
+    lines.push(format!("  Slot:    S{slot}"));
+    if let Some(theme) = rgb {
+        lines.push(format!("  RGB:     {theme}"));
+    }
+    if let Some(lib) = library_profile {
+        lines.push(format!("  Library: {lib}"));
+    }
+    lines.join("\n")
+}
+
+fn run_match_rule(process: &str, rules_path: Option<PathBuf>, as_json: bool) -> i32 {
+    let path = rules_path.unwrap_or_else(default_rules_path);
+    let cfg = match load_watch_config(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            if as_json {
+                let payload = serde_json::json!({
+                    "query": process,
+                    "rules_path": path.display().to_string(),
+                    "error": e,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else {
+                eprintln!("{e}");
+            }
+            return 1;
+        }
+    };
+    println!("{}", format_rule_match(&cfg, process, &path, as_json));
+    0
+}
+
 fn init_rules_at(path: &Path, force: bool) -> Result<(), String> {
     if path.exists() && !force {
         return Err(format!(
@@ -789,6 +906,11 @@ pub fn run(cmd: CliCommand) -> i32 {
             }
         }
         CliCommand::CheckRules { rules_path, json } => run_check_rules(rules_path, json),
+        CliCommand::MatchRule {
+            process,
+            rules_path,
+            json,
+        } => run_match_rule(&process, rules_path, json),
         CliCommand::ListDevices { json } => run_list_devices(json),
         CliCommand::Status { json } => run_status(json),
         CliCommand::Battery { json } => run_battery(json),
@@ -2322,5 +2444,75 @@ mod tests {
         let decoded = ConfigRecord::decode(&encoded).expect("encoded config should decode");
         assert_eq!(decoded.slots[2].ls_start, 17);
         assert_eq!(decoded.slots[1].mappings[18], 0x0000_2000);
+    }
+
+    #[test]
+    fn parse_and_format_match_rule() {
+        assert_eq!(
+            parse_args(&s(&["--match-rule", "eldenring.exe"])).unwrap(),
+            Some(CliCommand::MatchRule {
+                process: "eldenring.exe".to_string(),
+                rules_path: None,
+                json: false,
+            })
+        );
+        assert_eq!(
+            parse_args(&s(&["--match-rule", "forza", "/tmp/r.json", "--json"])).unwrap(),
+            Some(CliCommand::MatchRule {
+                process: "forza".to_string(),
+                rules_path: Some(PathBuf::from("/tmp/r.json")),
+                json: true,
+            })
+        );
+        assert_eq!(
+            parse_args(&s(&["match-rule", "forza", "--json", "/tmp/r.json"])).unwrap(),
+            Some(CliCommand::MatchRule {
+                process: "forza".to_string(),
+                rules_path: Some(PathBuf::from("/tmp/r.json")),
+                json: true,
+            })
+        );
+        assert!(parse_args(&s(&["--match-rule"])).is_err());
+        assert!(parse_args(&s(&["--match-rule", "   "])).is_err());
+        assert!(parse_args(&s(&["--match-rule", "--json"])).is_err());
+        assert!(parse_args(&s(&["--match-rule", "forza", "--bad"])).is_err());
+        assert!(parse_args(&s(&["--match-rule", "forza", "a.json", "b.json"])).is_err());
+
+        let cfg = WatchConfig {
+            default_slot: 2,
+            default_rgb: Some("off".to_string()),
+            rules: vec![WatchRule {
+                process: "cyberpunk".to_string(),
+                slot: 3,
+                rgb: Some("tracing".to_string()),
+                library_profile: Some("FPS Pro".to_string()),
+            }],
+            ..Default::default()
+        };
+        let path = Path::new("/tmp/rules.json");
+
+        let hit_text = format_rule_match(&cfg, "/Games/Cyberpunk2077.exe", path, false);
+        assert!(hit_text.contains("Matched rule #1 ('cyberpunk')"));
+        assert!(hit_text.contains("Slot:    S3"));
+        assert!(hit_text.contains("RGB:     tracing"));
+        assert!(hit_text.contains("Library: FPS Pro"));
+
+        let hit_json: serde_json::Value =
+            serde_json::from_str(&format_rule_match(&cfg, "Cyberpunk2077", path, true)).unwrap();
+        assert_eq!(hit_json["matched"], true);
+        assert_eq!(hit_json["rule_index"], 1);
+        assert_eq!(hit_json["slot"], 3);
+        assert_eq!(hit_json["library_profile"], "FPS Pro");
+
+        let miss_text = format_rule_match(&cfg, "firefox", path, false);
+        assert!(miss_text.contains("No rule matched 'firefox'"));
+        assert!(miss_text.contains("Slot:    S2"));
+
+        let miss_json: serde_json::Value =
+            serde_json::from_str(&format_rule_match(&cfg, "firefox", path, true)).unwrap();
+        assert_eq!(miss_json["matched"], false);
+        assert!(miss_json["rule_index"].is_null());
+        assert_eq!(miss_json["slot"], 2);
+        assert_eq!(miss_json["rgb"], "off");
     }
 }
